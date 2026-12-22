@@ -1704,7 +1704,7 @@ const hexParaRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) /
 function iniciarTinta() {
   const $ = (id) => document.getElementById(id);
   const el = {
-    topo: $('inicio'), abertura: $('abertura'), console: $('console'), numero: $('hudValorTemp'), escrita: $('hudNomeCondicao'), marca: $('marca'),
+    topo: $('inicio'), tintaTopo: $('tintaTopo'), abertura: $('abertura'), console: $('console'), numero: $('hudValorTemp'), escrita: $('hudNomeCondicao'), marca: $('marca'),
     cena: $('cena'), cartaoCena: $('cartaoCena'), fundoCena: $('viewportClima').querySelector('canvas'), resumo: $('resumo'), borda: $('bordaResumo'),
     previsao: $('previsao'), rodape: $('rodape'), assinatura: $('assinaturaTexto')
   };
@@ -1781,7 +1781,7 @@ function iniciarTinta() {
   const linhasEscritas = () => [...el.escrita.querySelectorAll('.linha')];
   function arrumar() {
     ajustarMarca();
-    caixaTopo = dimensionar(glTopo, el.topo);
+    caixaTopo = dimensionar(glTopo, el.tintaTopo); // passa do topo e cobre o vão azul até o painel do cenário
     const topo = el.topo.getBoundingClientRect().top;
     const rn = el.numero.getBoundingClientRect(), rm = el.marca.getBoundingClientRect();
     caixaNum = { top: rn.top - topo, h: Math.max(1, rn.height), dir: rn.right, w: rn.width };
@@ -1831,6 +1831,9 @@ function iniciarTinta() {
     }
     ultX = px; ultY = py;
   };
+  // Uma gota alcança no máximo 2 raios (ver campo() no shader). Perto do fim do canvas ela
+  // afina até caber, para a tinta nunca aparecer cortada em linha reta.
+  const afinar = (raio, distancia) => Math.min(raio, Math.max(0, distancia * 0.5));
   const colher = (rastro, tn, queda, vagas, saida) => {
     for (let i = rastro.length - 1; i >= 0; i--) {
       const b = rastro[i], k = vidaDaTinta(tn - b.nasceu, b.espera);
@@ -1871,7 +1874,7 @@ function iniciarTinta() {
     }
 
     const rTopo = el.topo.getBoundingClientRect();
-    if (visivel(rTopo)) {
+    if (visivel({ top: rTopo.top, bottom: rTopo.top + Math.max(rTopo.height, caixaTopo.h) })) {
       // a condição se escreve, linha por linha
       const p = parado ? 1 : inicioEscrita === null ? 0 : suaveAmbos(limitar01((tn - inicioEscrita) / 0.85));
       const linhas = linhasEscritas();
@@ -1907,6 +1910,7 @@ function iniciarTinta() {
         if (t > TEMPO.topo + 0.4) seguir(rastroTopo, caixaTopo, rTopo, (v) => (20 + 12 * v) * un, 22, 0.35);
       }
       colher(rastroTopo, tn, 18 * un, MAX_GOTAS - gotas.length, gotas);
+      gotas.forEach((g) => { g.r = afinar(g.r, caixaTopo.h - g.y); });
       desenharGotas(glTopo, gotas, 0, PRETO_GL, tn);
     }
 
@@ -1915,7 +1919,9 @@ function iniciarTinta() {
     if (visivel(rCena)) {
       const k = parado ? 1 : suaveAmbos(limitar01(-rCena.top / (vh * 0.7)));
       const ix = (1 - k) * 12, iy = (1 - k) * 34;
-      el.cartaoCena.style.clipPath = `inset(${iy.toFixed(2)}% ${ix.toFixed(2)}% 0% ${ix.toFixed(2)}%)`;
+      // cantos de cima arredondados, que ficam retos quando o cenário ocupa a tela toda
+      const canto = `${((1 - k) * 28).toFixed(1)}px`;
+      el.cartaoCena.style.clipPath = `inset(${iy.toFixed(2)}% ${ix.toFixed(2)}% 0% ${ix.toFixed(2)}% round ${canto} ${canto} 0 0)`;
       el.cartaoCena.style.setProperty('--recuo', `${ix.toFixed(2)}%`);
       // só a ilustração recebe o zoom: a chuva por cima ficaria cara de redesenhar a cada escala
       el.fundoCena.style.transform = `scale(${(1.14 - k * 0.12 + (parado ? 0 : Math.sin(tn * 0.5) * 0.01)).toFixed(4)})`;
@@ -1952,6 +1958,11 @@ function iniciarTinta() {
         const a = tw * (0.9 + j * 0.5) + j * 2.4;
         gotas.push({ x: corrente[0].x + Math.cos(a) * base * 0.75, y: corrente[0].y + Math.sin(a) * base * 0.6, r: base * (0.42 - j * 0.08) });
       }
+      // no alto da seção a mancha encolhe e desliza para dentro, em vez de ser cortada pela borda
+      gotas.forEach((g) => {
+        g.r *= 0.45 + 0.55 * suaveFim(limitar01(g.y / (base * 1.9)));
+        g.y = Math.max(g.y, g.r * 1.7);
+      });
       desenharGotas(glPrevisao, gotas, 1, [0, 0, 0], tn);
     }
 
