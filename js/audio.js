@@ -9,6 +9,8 @@ let audioCtx = null;
 let somHabilitado = true;
 
 function obterContexto() {
+  // O navegador só libera som depois de um clique ou tecla
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return null;
   if (!audioCtx) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (AudioContextClass) {
