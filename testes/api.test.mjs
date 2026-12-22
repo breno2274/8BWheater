@@ -1,4 +1,4 @@
-// Rode com: node --test testes/
+// Rode com: node --test
 // As respostas da internet são simuladas: o teste não depende de conexão.
 import test from 'node:test';
 import assert from 'node:assert/strict';

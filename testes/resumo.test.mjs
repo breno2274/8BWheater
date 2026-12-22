@@ -1,4 +1,4 @@
-// Rode com: node --test testes/
+// Rode com: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Resumo } from '../js/resumo.js';
