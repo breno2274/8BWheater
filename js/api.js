@@ -92,7 +92,8 @@ export const WeatherAPI = {
       console.warn('Geocodificação Open-Meteo falhou:', eGeo);
     }
 
-    // 3. Consulta BrasilAPI como complemento
+    // 3. BrasilAPI só quando nada foi achado: ela procura também no meio do nome e responde 404 se não encontra
+    if (locaisFiltrados.length) return locaisFiltrados.slice(0, 8);
     try {
       const url = `${ENDPOINT_BRASILAPI_CIDADE}/${encodeURIComponent(termoLimpo)}`;
       const resposta = await fetch(url);
@@ -236,7 +237,7 @@ export const WeatherAPI = {
         if (dados && dados.latitude && dados.longitude) {
           return {
             nome: dados.city || 'São Paulo',
-            estado: dados.region || 'SP',
+            estado: extrairUf(dados.region) || dados.region || '',
             pais: dados.country || 'Brasil',
             lat: parseFloat(dados.latitude),
             lon: parseFloat(dados.longitude)
@@ -275,17 +276,17 @@ export const WeatherAPI = {
         const dados = await resposta.json();
         const endereco = dados.address || {};
         const nomeCidade = endereco.city || endereco.town || endereco.municipality || endereco.village || 'São Paulo';
-        const estadoUf = extrairUf(endereco.state);
+        const estadoUf = extrairUf(endereco.state) || endereco.state || '';
 
         // Tenta achar o ID da cidade
         const busca = await this.buscarCidades(nomeCidade);
         const encontrada = busca.find(b => b.estado === estadoUf) || busca[0];
 
         if (encontrada) {
-          return { ...encontrada, lat, lon };
+          return { ...encontrada, estado: estadoUf || encontrada.estado, lat, lon };
         }
 
-        return { nome: nomeCidade, estado: estadoUf, pais: 'Brasil', lat, lon };
+        return { nome: nomeCidade, estado: estadoUf, pais: endereco.country || 'Brasil', lat, lon };
       }
     } catch (e) {
       console.warn('Erro ao resolver coordenadas reversas:', e);
@@ -338,7 +339,8 @@ function processarRespostaOpenMeteo(data, cidade) {
   }));
 
   // Horários das próximas 16 horas reais
-  const agoraIsoHour = new Date().toISOString().slice(0, 13);
+  // Os horários vêm no fuso da cidade, então o ponto de partida também precisa ser o dela
+  const agoraIsoHour = (current.time || new Date().toISOString()).slice(0, 13);
   let startIdx = (hourly.time || []).findIndex(t => t.startsWith(agoraIsoHour));
   if (startIdx === -1) startIdx = new Date().getHours();
 
@@ -379,7 +381,9 @@ function processarRespostaOpenMeteo(data, cidade) {
     horario: barrasHorarias.length ? barrasHorarias : gerarBarrasHorariasEstimadas(tempAtual - 4, tempAtual + 2, codigoClima),
     nascerDoSol: nascerDoSol,
     porDoSol: porDoSol,
-    uvIndice: uvIndice
+    uvIndice: uvIndice,
+    desvioUtc: data.utc_offset_seconds,
+    origem: 'open-meteo'
   };
 }
 
@@ -433,7 +437,8 @@ function processarRespostaInmetDireta(dadosInmet, cidade) {
     horario: gerarBarrasHorariasEstimadas(tempMin, tempMax, converterResumoInmetParaWmo(resumoCondicao)),
     nascerDoSol: dadosPeriodo.nascer || '06:05',
     porDoSol: dadosPeriodo.ocaso || '18:22',
-    uvIndice: 7
+    uvIndice: 7,
+    origem: 'estimativa'
   };
 }
 
@@ -478,7 +483,8 @@ function processarRespostaBrasilApi(dadosBrasil, cidade) {
     horario: gerarBarrasHorariasEstimadas(tempMin, tempMax, codClima),
     nascerDoSol: '06:08',
     porDoSol: '18:25',
-    uvIndice: hoje.indice_uv || 8
+    uvIndice: hoje.indice_uv || 8,
+    origem: 'estimativa'
   };
 }
 
@@ -555,7 +561,7 @@ function formatarDataIso(dataStr) {
 }
 
 /**
- * Converte nome completo de estado brasileiro para sigla UF
+ * Converte nome completo de estado brasileiro para sigla UF (vazio se não for do Brasil)
  */
 function extrairUf(nomeEstado) {
   const mapa = {
@@ -567,7 +573,7 @@ function extrairUf(nomeEstado) {
     'alagoas': 'AL', 'piauí': 'PI', 'maranhão': 'MA', 'sergipe': 'SE',
     'rondônia': 'RO', 'tocantins': 'TO', 'acre': 'AC', 'amapá': 'AP', 'roraima': 'RR'
   };
-  return mapa[(nomeEstado || '').toLowerCase()] || 'SP';
+  return mapa[(nomeEstado || '').toLowerCase()] || '';
 }
 
 /**
@@ -629,6 +635,7 @@ function gerarFallbackBrasil(cidade) {
     horario: gerarBarrasHorariasEstimadas(18, 26, 0),
     nascerDoSol: '06:06',
     porDoSol: '18:24',
-    uvIndice: 7
+    uvIndice: 7,
+    origem: 'exemplo'
   };
 }
