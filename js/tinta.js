@@ -5,7 +5,7 @@
  * texto em LICENCAS.md): React virou JavaScript puro, o amarelo virou azul e
  * cada efeito passou a servir a uma informação do clima.
  *
- *   - Abertura: um ponto vira nuvem, a nuvem vira chuva e a chuva inunda a tela.
+ *   - Abertura: um ponto se abre na nuvem da logo, pinga, vira chuva e a chuva inunda a tela.
  *   - Topo: tinta preta segue o ponteiro; sobre as letras ela vira cromo.
  *   - Cena: o painel cresce até ocupar a tela conforme a rolagem.
  *   - Resumo: a borda azul se curva e as frases sobem uma a uma.
@@ -15,12 +15,11 @@
 
 /* Linha do tempo da abertura, em segundos */
 const TEMPO = {
-  nuvemAzul: [0.82, 1.0],
-  saidaAbertura: [2.35, 2.75],
-  topo: 2.4,
-  escrita: [2.75, 3.6],
-  risco: [2.7, 3.9],
-  console: [2.9, 3.5]
+  saidaAbertura: [2.7, 3.1],
+  topo: 2.75,
+  escrita: [3.1, 3.95],
+  risco: [3.05, 4.25],
+  console: [3.25, 3.85]
 };
 const FIM_ABERTURA = TEMPO.saidaAbertura[1];
 const MAX_GOTAS = 64;
@@ -79,8 +78,9 @@ void main(){
   gl_FragColor=vec4(cor*a,a);
 }`;
 
-// Abertura: seis pontos formam uma nuvem; depois um campo de pontos cresce do
-// centro, derrete em listras de chuva a 45 graus e inunda a tela de azul.
+// Abertura: um ponto se divide nas seis bolas da nuvem da logo e solta os três pingos
+// (mesmo desenho do <svg> em .nome, no index.html, na escala L); depois um campo de
+// pontos cresce do centro, derrete em listras de chuva a 45 graus e inunda a tela de azul.
 const FRAG_ABERTURA = `
 precision highp float;
 uniform vec2 uRes;uniform float uEsc;uniform float uT;uniform vec3 uAzul;
@@ -88,15 +88,20 @@ float juntar(float a,float b,float k){float h=clamp(.5+.5*(b-a)/k,0.,1.);return 
 float l1(float x){return clamp(x,0.,1.);}
 float tr(float t,float a,float b){return l1((t-a)/(b-a));}
 float sf(float x){return 1.-pow(1.-x,3.);}
-float nuvem(vec2 q,float t){
-  float nasce=sf(tr(t,0.,.28));float abre=sf(tr(t,.3,.8));
-  float r=7.*nasce+1.5*abre;float k=7.*abre+.01;
-  float d=length(q-vec2(-6.,-7.)*abre)-(r+2.5*abre);
-  d=juntar(d,length(q-vec2(7.,-4.)*abre)-(r+.5*abre),k);
-  d=juntar(d,length(q-vec2(-19.,5.)*abre)-(r-1.*abre),k);
-  d=juntar(d,length(q-vec2(-6.,6.)*abre)-r,k);
-  d=juntar(d,length(q-vec2(7.,6.)*abre)-r,k);
-  d=juntar(d,length(q-vec2(19.,5.)*abre)-(r-1.*abre),k);
+const float L=3.6;
+float pingo(vec2 q,float x,float cai){return length(q-vec2(x,.7+8.*cai)*L)-2.*L*cai;}
+float logo(vec2 q,float t){
+  float nasce=sf(tr(t,0.,.25));float abre=sf(tr(t,.25,.75));
+  float r=mix(9.*nasce,3.4*L,abre);float k=40.*abre*(1.-abre)+.01;vec2 s=vec2(L)*abre;
+  float d=length(q-vec2(-4.,-7.3)*s)-r;
+  d=juntar(d,length(q-vec2(4.,-7.3)*s)-r,k);
+  d=juntar(d,length(q-vec2(-12.,.7)*s)-r,k);
+  d=juntar(d,length(q-vec2(-4.,.7)*s)-r,k);
+  d=juntar(d,length(q-vec2(4.,.7)*s)-r,k);
+  d=juntar(d,length(q-vec2(12.,.7)*s)-r,k);
+  d=min(d,pingo(q,-8.,sf(tr(t,.6,.88))));
+  d=min(d,pingo(q,0.,sf(tr(t,.68,.96))));
+  d=min(d,pingo(q,8.,sf(tr(t,.76,1.04))));
   return d;}
 float chuva(vec2 q,float t,float maxD){
   float g=34.;mat2 R=mat2(.7071,-.7071,.7071,.7071);vec2 p=R*q;vec2 cel=floor(p/g);float d=1e5;
@@ -118,12 +123,13 @@ void main(){
   float maxD=length(uRes/uEsc)*.5;
   vec3 noite=mix(vec3(.012,.03,.09),vec3(.04,.11,.3),l1(.5-q.y/(uRes.y/uEsc)+.2));
   vec3 cor=noite;
-  float mA=(1.-smoothstep(-.8,.8,nuvem(q,uT)))*(1.-tr(uT,1.05,1.35));
-  cor=mix(cor,mix(vec3(1.),uAzul,tr(uT,.82,1.)),mA);
-  float fa=1.-smoothstep(-.8,.8,chuva(q,uT,maxD));
-  float fr=1.-smoothstep(-.8,.8,chuva(q+vec2(1.6,0.),uT,maxD));
-  float fb=1.-smoothstep(-.8,.8,chuva(q-vec2(1.6,0.),uT,maxD));
-  vec3 gota=mix(vec3(1.),uAzul,tr(uT,1.8,2.3));
+  float mA=(1.-smoothstep(-.8,.8,logo(q,uT)))*(1.-tr(uT,1.4,1.7));
+  cor=mix(cor,mix(vec3(1.),uAzul,tr(uT,1.1,1.35)),mA);
+  float tc=uT-.35; // a chuva espera a logo ficar inteira por um instante
+  float fa=1.-smoothstep(-.8,.8,chuva(q,tc,maxD));
+  float fr=1.-smoothstep(-.8,.8,chuva(q+vec2(1.6,0.),tc,maxD));
+  float fb=1.-smoothstep(-.8,.8,chuva(q-vec2(1.6,0.),tc,maxD));
+  vec3 gota=mix(vec3(1.),uAzul,tr(tc,1.8,2.3));
   gl_FragColor=vec4(mix(cor.r,gota.r,fr),mix(cor.g,gota.g,fa),mix(cor.b,gota.b,fb),1.);
 }`;
 
@@ -411,10 +417,10 @@ export function iniciarTinta() {
       const linhas = linhasEscritas();
       linhas.forEach((l, i) => l.style.setProperty('--w', `${(limitar01(p * linhas.length - i) * 106).toFixed(1)}%`));
 
-      // o console sobe e flutua
+      // o console sobe e fica parado: flutuando, a tela em pixel art cairia em posições quebradas e tremeria
       const k = parado ? 1 : suaveFim(trecho(t, TEMPO.console));
       el.console.style.opacity = k.toFixed(3);
-      el.console.style.transform = parado ? 'none' : `translateY(${((1 - k) * 40 + Math.sin(tn * 1.3) * 6).toFixed(1)}px) rotate(${(Math.sin(tn * 0.7) * 2.2).toFixed(2)}deg)`;
+      el.console.style.transform = k < 1 ? `translateY(${((1 - k) * 40).toFixed(1)}px)` : 'none';
 
       const gotas = [];
       const un = caixaNum.h / 180;
@@ -455,7 +461,8 @@ export function iniciarTinta() {
       el.cartaoCena.style.clipPath = `inset(${iy.toFixed(2)}% ${ix.toFixed(2)}% 0% ${ix.toFixed(2)}% round ${canto} ${canto} 0 0)`;
       el.cartaoCena.style.setProperty('--recuo', `${ix.toFixed(2)}%`);
       // só a ilustração recebe o zoom: a chuva por cima ficaria cara de redesenhar a cada escala
-      el.fundoCena.style.transform = `scale(${(1.14 - k * 0.12 + (parado ? 0 : Math.sin(tn * 0.5) * 0.01)).toFixed(4)})`;
+      // e termina sem zoom, com cada quadradinho da arte em pixels inteiros
+      el.fundoCena.style.transform = k < 1 ? `scale(${(1 + (1 - k) * 0.12).toFixed(4)})` : 'none';
     }
 
     // resumo: a borda azul se curva e as frases sobem

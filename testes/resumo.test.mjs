@@ -55,3 +55,8 @@ test('relógio da cidade usa o fuso dela', () => {
   assert.equal(Resumo.horaNaCidade(-3 * 3600, meioDiaUtc).getHours(), 9);
   assert.equal(Resumo.horaNaCidade(9 * 3600, meioDiaUtc).getHours(), 21);
 });
+
+test('sem chance de chuva informada, o resumo não afirma que o dia é seco', () => {
+  const frases = Resumo.doDia({ cidade: 'Recife', condicao: 'Nublado', temperatura: 27, sensacao: null, hoje: { tempMin: 23, tempMax: 29, chanceDeChuva: null } });
+  assert.deepEqual(frases, ['Recife está com 27°,', 'com céu nublado.', 'Hoje fica entre 23° e 29°.']);
+});

@@ -9,14 +9,14 @@
  *   - Localização definida do usuário (obrigatória na 1ª visita)
  *   - Cidades favoritas
  *   - Histórico de buscas recentes
- *   - Preferências do usuário (Sons 8-bit)
+ *   - Última leitura real do tempo, para quando faltar conexão
  */
 
 const STORAGE_KEYS = {
   CIDADE_USUARIO: '8b_wheater_user_city',
   FAVORITOS: '8b_wheater_favorites',
   HISTORICO: '8b_wheater_history',
-  CONFIGURACOES: '8b_wheater_settings'
+  LEITURA: '8b_wheater_last_reading'
 };
 
 const Storage = {
@@ -28,7 +28,7 @@ const Storage = {
       const salva = localStorage.getItem(STORAGE_KEYS.CIDADE_USUARIO);
       if (!salva) return false;
       const parsed = JSON.parse(salva);
-      return Boolean(parsed && (parsed.nome || parsed.lat !== undefined || parsed.id || parsed.ibge));
+      return Boolean(parsed && (parsed.nome || parsed.lat !== undefined));
     } catch {
       return false;
     }
@@ -154,32 +154,24 @@ const Storage = {
   },
 
   /**
-   * Configurações
+   * Última leitura real do tempo. Só volta se for do mesmo lugar e tiver menos de 3 horas.
    */
-  obterConfiguracoes() {
-    const padrao = {
-      somAtivo: true
-    };
-
+  salvarLeitura(cidade, dados) {
     try {
-      const conf = localStorage.getItem(STORAGE_KEYS.CONFIGURACOES);
-      if (conf) return { ...padrao, ...JSON.parse(conf) };
+      localStorage.setItem(STORAGE_KEYS.LEITURA, JSON.stringify({ lat: cidade.lat, lon: cidade.lon, dados }));
     } catch (e) {
-      console.warn('Erro ao ler configurações:', e);
+      console.warn('Erro ao salvar a última leitura:', e);
     }
-    return padrao;
   },
 
-  salvarConfiguracoes(novasConfigs) {
+  obterLeitura(cidade) {
     try {
-      const atuais = this.obterConfiguracoes();
-      const mescladas = { ...atuais, ...novasConfigs };
-      localStorage.setItem(STORAGE_KEYS.CONFIGURACOES, JSON.stringify(mescladas));
-      return mescladas;
+      const salva = JSON.parse(localStorage.getItem(STORAGE_KEYS.LEITURA));
+      if (salva && salva.lat === cidade.lat && salva.lon === cidade.lon && Date.now() - salva.dados.lidoEm < 3 * 3600000) return salva.dados;
     } catch (e) {
-      console.warn('Erro ao salvar configurações:', e);
-      return novasConfigs;
+      console.warn('Erro ao ler a última leitura:', e);
     }
+    return null;
   }
 };
 
@@ -198,7 +190,7 @@ const WeatherInterpreter = {
    * Converte código WMO e contexto temporal/atmosférico em informações completas de clima
    * @param {number} codigoWmo Código WMO ou condição equivalente
    * @param {number|boolean} isDay 1 para dia, 0 para noite
-   * @param {object} contexto { porDoSol: 'HH:MM', nascerDoSol: 'HH:MM', precipitacaoMm: number, horaAtual: Date, forcarEntardecer: boolean, forcarDiaNoite: boolean }
+   * @param {object} contexto { porDoSol: 'HH:MM', precipitacaoMm: number, horaAtual: Date, forcarEntardecer: boolean }
    */
   interpretar(codigoWmo, isDay = 1, contexto = {}) {
     // 1. Tratamento de Horários e Detecção de Crepúsculo / Pôr do Sol
@@ -215,33 +207,31 @@ const WeatherInterpreter = {
     };
 
     const minutosPorDoSol = horaParaMinutos(contexto.porDoSol);
-    const minutosNascerDoSol = horaParaMinutos(contexto.nascerDoSol);
 
     // Janela do Pôr do Sol: começa 25 minutos antes do ocaso e se estende por até 20 minutos após (crepúsculo vespertino)
+    // Com nevoeiro não se vê o pôr do sol
+    const ehNevoeiro = [45, 48].includes(codigoWmo);
     const ehJanelaPorDoSol = Boolean(
       contexto.forcarEntardecer ||
       codigoWmo === 800 ||
-      (minutosPorDoSol !== null &&
+      (minutosPorDoSol !== null && !ehNevoeiro &&
        minutosAgora >= (minutosPorDoSol - 25) &&
        minutosAgora <= (minutosPorDoSol + 20))
     );
 
-    // Determina se é dia ou noite com base no relógio local e nascer/pôr do sol
-    let dia = Boolean(isDay);
-    if (minutosNascerDoSol !== null && minutosPorDoSol !== null && !contexto.forcarDiaNoite) {
-      dia = (minutosAgora >= minutosNascerDoSol && minutosAgora <= (minutosPorDoSol + 20));
-    }
+    // A fonte já diz se é dia no lugar consultado
+    const dia = Boolean(isDay);
 
     // 2. Avaliação de Chuva (Leve vs Normal/Forte)
     // Valores de 0.0 a 0.2 mm representam traços imperceptíveis no solo (onde o céu fica apenas Nublado).
-    // Chuva ativa exige precipitação mensurável (> 0.2 mm) ou códigos fortes (63, 65, 80+)
+    // Chuva ativa exige precipitação mensurável (> 0.2 mm) ou códigos fortes (63, 65, 67, 80+)
     const precipitacaoMm = typeof contexto.precipitacaoMm === 'number' ? contexto.precipitacaoMm : 0;
-    const temChuvaAtiva = (precipitacaoMm > 0.2) || ([63, 65, 80, 81, 82].includes(codigoWmo) && precipitacaoMm > 0.1);
-    const ehChuvaLeve = temChuvaAtiva && (precipitacaoMm <= 2.0 || [51, 53, 55, 61].includes(codigoWmo));
-    const ehChuvaNormalOuForte = temChuvaAtiva && (precipitacaoMm > 2.0 || [63, 65, 80, 81, 82].includes(codigoWmo));
+    const temNeve = [71, 73, 75, 77, 85, 86].includes(codigoWmo);
+    const temChuvaAtiva = !temNeve && ((precipitacaoMm > 0.2) || ([63, 65, 67, 80, 81, 82].includes(codigoWmo) && precipitacaoMm > 0.1));
+    const ehChuvaLeve = temChuvaAtiva && (precipitacaoMm <= 2.0 || [51, 53, 55, 56, 57, 61, 66].includes(codigoWmo));
+    const ehChuvaNormalOuForte = temChuvaAtiva && (precipitacaoMm > 2.0 || [63, 65, 67, 80, 81, 82].includes(codigoWmo));
     const temChuva = ehChuvaLeve || ehChuvaNormalOuForte;
     const temTempestade = [95, 96, 99].includes(codigoWmo);
-    const temNeve = [71, 73, 75, 77, 85, 86].includes(codigoWmo);
 
     // 3. Caso especial prioritário: Pôr do Sol / Entardecer com Adaptação Dinâmica de Efeitos
     if (ehJanelaPorDoSol) {
@@ -285,7 +275,7 @@ const WeatherInterpreter = {
         };
       }
 
-      if (codigoWmo === 3 || (!temChuvaAtiva && [51, 53, 55, 61].includes(codigoWmo))) {
+      if (codigoWmo === 3 || (!temChuvaAtiva && [51, 53, 55, 56, 57, 61, 66].includes(codigoWmo))) {
         return {
           nome: 'Entardecer Encoberto',
           descricao: 'Manto de nuvens densas coloridas pelo sol poente',
@@ -362,7 +352,10 @@ const WeatherInterpreter = {
       case 51:
       case 53:
       case 55:
+      case 56:
+      case 57:
       case 61:
+      case 66:
         if (!temChuvaAtiva) {
           return {
             nome: 'Nublado',
@@ -383,6 +376,7 @@ const WeatherInterpreter = {
       // Chuva Moderada a Forte
       case 63:
       case 65:
+      case 67:
       case 80:
       case 81:
       case 82:
@@ -467,310 +461,61 @@ const WeatherInterpreter = {
     const data = new Date(partes[0], partes[1] - 1, partes[2]);
     const dias = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
     return dias[data.getDay()] || '';
-  },
-
-  /**
-   * Calcula probabilidade de chuva estimada em porcentagem (0% a 100%)
-   */
-  obterProbabilidadeChuva(codigoWmo, precipitacaoMm) {
-    if (precipitacaoMm && precipitacaoMm >= 10) return 95;
-    if (precipitacaoMm && precipitacaoMm >= 5) return 85;
-    if (precipitacaoMm && precipitacaoMm >= 2) return 70;
-    if (precipitacaoMm && precipitacaoMm > 0) return 60;
-
-    switch (codigoWmo) {
-      case 95:
-      case 96:
-      case 99:
-        return 90; // Tempestade
-      case 63:
-      case 65:
-      case 80:
-      case 81:
-      case 82:
-        return 80; // Chuvoso / Pancadas
-      case 51:
-      case 53:
-      case 55:
-      case 61:
-        return 50; // Chuva Fraca / Chuvisco
-      case 3:
-      case 45:
-      case 48:
-        return 25; // Nublado / Nevoeiro
-      case 1:
-      case 2:
-        return 10; // Parcialmente Nublado
-      case 71:
-      case 73:
-      case 75:
-      case 77:
-      case 85:
-      case 86:
-        return 65; // Neve
-      case 0:
-      default:
-        return 0; // Céu Limpo / Ensolarado
-    }
   }
 };
 
 /**
- * 8B Wheater — Sintetizador de Áudio Chiptune 8-Bit (Web Audio API)
- * -----------------------------------------------------------------
- * Efeitos sonoros autênticos estilo Game Boy / NES sintetizados
- * inteiramente via osciladores, sem necessidade de arquivos externos.
- */
-
-let audioCtx = null;
-let somHabilitado = true;
-
-function obterContexto() {
-  // O navegador só libera som depois de um clique ou tecla
-  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return null;
-  if (!audioCtx) {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (AudioContextClass) {
-      audioCtx = new AudioContextClass();
-    }
-  }
-  if (audioCtx && audioCtx.state === 'suspended') {
-    audioCtx.resume();
-  }
-  return audioCtx;
-}
-
-const AudioFX = {
-  definirAtivo(ativo) {
-    somHabilitado = Boolean(ativo);
-  },
-
-  isAtivo() {
-    return somHabilitado;
-  },
-
-  /**
-   * Beep de navegação / hover de botão
-   */
-  bip() {
-    if (!somHabilitado) return;
-    const ctx = obterContexto();
-    if (!ctx) return;
-
-    try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(440, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.05);
-
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start();
-      osc.stop(ctx.currentTime + 0.05);
-    } catch (e) {
-      // Ignora restrições de autoplay antes da interação
-    }
-  },
-
-  /**
-   * Som de clique em botão
-   */
-  clique() {
-    if (!somHabilitado) return;
-    const ctx = obterContexto();
-    if (!ctx) return;
-
-    try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(659.25, ctx.currentTime); // E5
-      osc.frequency.setValueAtTime(880, ctx.currentTime + 0.03); // A5
-
-      gain.gain.setValueAtTime(0.1, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start();
-      osc.stop(ctx.currentTime + 0.08);
-    } catch (e) {}
-  },
-
-  /**
-   * Jingle "Press Start" / Detalhes (Acorde clássico de videogame)
-   */
-  start() {
-    if (!somHabilitado) return;
-    const ctx = obterContexto();
-    if (!ctx) return;
-
-    try {
-      const notas = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
-      notas.forEach((freq, i) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.07);
-
-        gain.gain.setValueAtTime(0.12, ctx.currentTime + i * 0.07);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.07 + 0.18);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-
-        osc.start(ctx.currentTime + i * 0.07);
-        osc.stop(ctx.currentTime + i * 0.07 + 0.18);
-      });
-    } catch (e) {}
-  },
-
-  /**
-   * Som de Favoritado / Sucesso (Moeda tipo Mario)
-   */
-  moeda() {
-    if (!somHabilitado) return;
-    const ctx = obterContexto();
-    if (!ctx) return;
-
-    try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(987.77, ctx.currentTime); // B5
-      osc.frequency.setValueAtTime(1318.51, ctx.currentTime + 0.08); // E6
-
-      gain.gain.setValueAtTime(0.15, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start();
-      osc.stop(ctx.currentTime + 0.35);
-    } catch (e) {}
-  },
-
-  /**
-   * Trovão sintetizado para clima de tempestade
-   */
-  trovao() {
-    if (!somHabilitado) return;
-    const ctx = obterContexto();
-    if (!ctx) return;
-
-    try {
-      // Buffer de ruído branco com filtro passa-baixa
-      const bufferSize = ctx.sampleRate * 1.5;
-      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
-
-      const noise = ctx.createBufferSource();
-      noise.buffer = buffer;
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(450, ctx.currentTime);
-      filter.frequency.exponentialRampToValueAtTime(80, ctx.currentTime + 1.2);
-
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.25, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1.4);
-
-      noise.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-
-      noise.start();
-    } catch (e) {}
-  },
-
-  /**
-   * Fanfarra de inicialização estilo Game Boy boot
-   */
-  boot() {
-    if (!somHabilitado) return;
-    const ctx = obterContexto();
-    if (!ctx) return;
-
-    try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(1046.50, ctx.currentTime); // C6
-      osc.frequency.setValueAtTime(2093.00, ctx.currentTime + 0.12); // C7
-
-      gain.gain.setValueAtTime(0.12, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start();
-      osc.stop(ctx.currentTime + 0.45);
-    } catch (e) {}
-  }
-};
-
-/**
- * 8B Wheater — Cliente de API de Meteorologia INMET (Brasil)
- * ------------------------------------------------------------
- * Integra com as APIs públicas meteorológicas do Brasil:
- *   1. INMET API de Previsão por Município (apiprevmet3.inmet.gov.br)
- *   2. BrasilAPI Meteorologia CPTEC / INMET (brasilapi.com.br/api/cptec)
- *   3. IBGE / Nominatim para geolocalização e busca de cidades brasileiras
+ * 8B Wheater — Dados do tempo e das cidades
+ * ------------------------------------------
+ *   1. Open-Meteo: tempo de agora, hora a hora e próximos 5 dias, no fuso da cidade.
+ *      Na América do Sul a temperatura é conferida com um segundo modelo, o ICON
+ *   2. Open-Meteo Geocoding, BrasilAPI e OpenStreetMap: busca de cidades e nome do lugar do GPS
+ *   3. GeoJS: cidade aproximada pela conexão, só enquanto o visitante não escolhe uma
  *
- * Suporte a:
- *   - Previsão diária de 5 a 6 dias para municípios de todos os estados do Brasil
- *   - Temperaturas máxima, mínima e atual estimada
- *   - Resumo das condições meteorológicas (Sol, Chuva, Tempestade, Nublado, etc.)
- *   - Direção do vento, umidade, índice UV e nascer/pôr do sol
- *   - Fallback offline robusto
+ * Regra da casa: número que a fonte não mandou fica vazio (null). Nada aqui é inventado
+ * ou estimado; sem resposta, obterPrevisao dá erro e a página avisa.
  */
 
-const ENDPOINT_INMET_PREVISAO = 'https://apiprevmet3.inmet.gov.br/previsao';
-const ENDPOINT_BRASILAPI_CLIMA = 'https://brasilapi.com.br/api/cptec/v1/clima/previsao';
 const ENDPOINT_BRASILAPI_CIDADE = 'https://brasilapi.com.br/api/cptec/v1/cidade';
+const NUVENS = 'cloud_cover_low,cloud_cover_mid,cloud_cover_high';
+const CAMPOS_PREVISAO = [
+  `current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,pressure_msl,wind_speed_10m,${NUVENS}`,
+  `hourly=temperature_2m,weather_code,is_day,precipitation,precipitation_probability,${NUVENS}`,
+  'daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum',
+  'timezone=auto'
+].join('&');
 
-// Mapeamento inicial das principais capitais e cidades brasileiras (ID BrasilAPI e Código IBGE)
+const CAMPOS_APOIO = 'current=temperature_2m,relative_humidity_2m&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min&timezone=auto&models=icon_seamless';
+
+// Chuva que conta: abaixo disto o chão mal molha e vale mais mostrar o céu
+const CHUVA_POR_HORA_MM = 0.3;
+const CHUVA_NO_DIA_MM = 1;
+
+// Capitais e cidades brasileiras que aparecem primeiro na busca
 const CIDADES_BRASIL_DESTAQUE = [
-  { id: 244, ibge: '3550308', nome: 'São Paulo', estado: 'SP', lat: -23.5475, lon: -46.6361 },
-  { id: 241, ibge: '3304557', nome: 'Rio de Janeiro', estado: 'RJ', lat: -22.9068, lon: -43.1729 },
-  { id: 61,  ibge: '5300108', nome: 'Brasília', estado: 'DF', lat: -15.7939, lon: -47.8828 },
-  { id: 222, ibge: '3106200', nome: 'Belo Horizonte', estado: 'MG', lat: -19.9208, lon: -43.9378 },
-  { id: 243, ibge: '2927408', nome: 'Salvador', estado: 'BA', lat: -12.9714, lon: -38.5014 },
-  { id: 227, ibge: '4106902', nome: 'Curitiba', estado: 'PR', lat: -25.4297, lon: -49.2711 },
-  { id: 237, ibge: '4314902', nome: 'Porto Alegre', estado: 'RS', lat: -30.0331, lon: -51.2300 },
-  { id: 239, ibge: '2611606', nome: 'Recife', estado: 'PE', lat: -8.0476, lon: -34.8770 },
-  { id: 229, ibge: '2304400', nome: 'Fortaleza', estado: 'CE', lat: -3.7319, lon: -38.5267 },
-  { id: 234, ibge: '1302603', nome: 'Manaus', estado: 'AM', lat: -3.1190, lon: -60.0217 },
-  { id: 230, ibge: '5208707', nome: 'Goiânia', estado: 'GO', lat: -16.6869, lon: -49.2648 },
-  { id: 228, ibge: '4205407', nome: 'Florianópolis', estado: 'SC', lat: -27.5954, lon: -48.5480 },
-  { id: 221, ibge: '1501402', nome: 'Belém', estado: 'PA', lat: -1.4558, lon: -48.4902 },
-  { id: 246, ibge: '3205309', nome: 'Vitória', estado: 'ES', lat: -20.3155, lon: -40.3128 },
-  { id: 226, ibge: '5103403', nome: 'Cuiabá', estado: 'MT', lat: -15.6014, lon: -56.0979 },
-  { id: 225, ibge: '5002704', nome: 'Campo Grande', estado: 'MS', lat: -20.4697, lon: -54.6201 },
-  { id: 235, ibge: '2408102', nome: 'Natal', estado: 'RN', lat: -5.7945, lon: -35.2110 },
-  { id: 232, ibge: '2507507', nome: 'João Pessoa', estado: 'PB', lat: -7.1150, lon: -34.8631 },
-  { id: 233, ibge: '2704302', nome: 'Maceió', estado: 'AL', lat: -9.6658, lon: -35.7351 },
-  { id: 245, ibge: '2211001', nome: 'Teresina', estado: 'PI', lat: -5.0919, lon: -42.8034 },
-  { id: 242, ibge: '2111300', nome: 'São Luís', estado: 'MA', lat: -2.5307, lon: -44.3068 },
-  { id: 220, ibge: '2800308', nome: 'Aracaju', estado: 'SE', lat: -10.9472, lon: -37.0731 },
-  { id: 236, ibge: '1721000', nome: 'Palmas', estado: 'TO', lat: -10.2128, lon: -48.3603 }
+  { nome: 'São Paulo', estado: 'SP', lat: -23.5475, lon: -46.6361 },
+  { nome: 'Rio de Janeiro', estado: 'RJ', lat: -22.9068, lon: -43.1729 },
+  { nome: 'Brasília', estado: 'DF', lat: -15.7939, lon: -47.8828 },
+  { nome: 'Belo Horizonte', estado: 'MG', lat: -19.9208, lon: -43.9378 },
+  { nome: 'Salvador', estado: 'BA', lat: -12.9714, lon: -38.5014 },
+  { nome: 'Curitiba', estado: 'PR', lat: -25.4297, lon: -49.2711 },
+  { nome: 'Porto Alegre', estado: 'RS', lat: -30.0331, lon: -51.2300 },
+  { nome: 'Recife', estado: 'PE', lat: -8.0476, lon: -34.8770 },
+  { nome: 'Fortaleza', estado: 'CE', lat: -3.7319, lon: -38.5267 },
+  { nome: 'Manaus', estado: 'AM', lat: -3.1190, lon: -60.0217 },
+  { nome: 'Goiânia', estado: 'GO', lat: -16.6869, lon: -49.2648 },
+  { nome: 'Florianópolis', estado: 'SC', lat: -27.5954, lon: -48.5480 },
+  { nome: 'Belém', estado: 'PA', lat: -1.4558, lon: -48.4902 },
+  { nome: 'Vitória', estado: 'ES', lat: -20.3155, lon: -40.3128 },
+  { nome: 'Cuiabá', estado: 'MT', lat: -15.6014, lon: -56.0979 },
+  { nome: 'Campo Grande', estado: 'MS', lat: -20.4697, lon: -54.6201 },
+  { nome: 'Natal', estado: 'RN', lat: -5.7945, lon: -35.2110 },
+  { nome: 'João Pessoa', estado: 'PB', lat: -7.1150, lon: -34.8631 },
+  { nome: 'Maceió', estado: 'AL', lat: -9.6658, lon: -35.7351 },
+  { nome: 'Teresina', estado: 'PI', lat: -5.0919, lon: -42.8034 },
+  { nome: 'São Luís', estado: 'MA', lat: -2.5307, lon: -44.3068 },
+  { nome: 'Aracaju', estado: 'SE', lat: -10.9472, lon: -37.0731 },
+  { nome: 'Palmas', estado: 'TO', lat: -10.2128, lon: -48.3603 }
 ];
 
 const WeatherAPI = {
@@ -805,10 +550,9 @@ const WeatherAPI = {
             );
             if (!jaExiste) {
               locaisFiltrados.push({
-                id: res.id,
                 nome: res.name,
                 estado: estadoUf,
-                pais: res.country || 'Brasil',
+                pais: res.country || '',
                 lat: res.latitude,
                 lon: res.longitude
               });
@@ -831,8 +575,6 @@ const WeatherAPI = {
           dados.slice(0, 6).forEach(cidade => {
             if (!locaisFiltrados.some(f => f.nome.toLowerCase() === cidade.nome.toLowerCase())) {
               locaisFiltrados.push({
-                id: cidade.id,
-                ibge: cidade.ibge || null,
                 nome: cidade.nome,
                 estado: cidade.estado,
                 pais: 'Brasil'
@@ -848,134 +590,35 @@ const WeatherAPI = {
     return locaisFiltrados.slice(0, 8);
   },
 
-  /**
-   * Obtém a previsão do tempo em tempo real exata via Open-Meteo (com fallback para BrasilAPI/INMET)
-   */
-  async obterPrevisao(param1, param2) {
-    let cidade = param1;
-    if (typeof param1 === 'number') {
-      cidade = await this.obterNomePorCoordenadas(param1, param2);
-    }
+  /** Tempo de agora, próximas horas e próximos dias. Dá erro se a fonte não responder. */
+  async obterPrevisao(cidade) {
     if (!cidade) throw new Error('Cidade inválida');
-
-    let lat = cidade.lat;
-    let lon = cidade.lon;
-
-    // Se a cidade não tem coordenadas (lat/lon), resolve antes de consultar o clima
-    if (lat === undefined || lon === undefined || isNaN(lat) || isNaN(lon)) {
-      try {
-        const termoBusca = cidade.estado ? `${cidade.nome}, ${cidade.estado}, Brasil` : `${cidade.nome}, Brasil`;
-        const urlGeo = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(termoBusca)}&limit=1`;
-        const respGeo = await fetch(urlGeo, { headers: { 'User-Agent': '8B-Wheater-App' } });
-        if (respGeo.ok) {
-          const dadosGeo = await respGeo.json();
-          if (dadosGeo && dadosGeo[0]) {
-            lat = parseFloat(dadosGeo[0].lat);
-            lon = parseFloat(dadosGeo[0].lon);
-            cidade.lat = lat;
-            cidade.lon = lon;
-          }
-        }
-      } catch (errGeo) {
-        console.warn('Geocodificação Nominatim falhou:', errGeo);
-      }
-
-      if (lat === undefined || lon === undefined) {
-        try {
-          const urlMeteoGeo = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cidade.nome)}&count=5&language=pt&format=json`;
-          const respMeteoGeo = await fetch(urlMeteoGeo);
-          if (respMeteoGeo.ok) {
-            const dadosMeteoGeo = await respMeteoGeo.json();
-            if (dadosMeteoGeo.results && dadosMeteoGeo.results.length > 0) {
-              const match = dadosMeteoGeo.results.find(r => r.country_code === 'BR') || dadosMeteoGeo.results[0];
-              lat = match.latitude;
-              lon = match.longitude;
-              cidade.lat = lat;
-              cidade.lon = lon;
-            }
-          }
-        } catch (eMeteoGeo) {
-          console.warn('Geocodificação Open-Meteo falhou:', eMeteoGeo);
-        }
-      }
+    const { lat, lon } = await obterCoordenadas(cidade);
+    const base = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&`;
+    const apoio = naAmericaDoSul(lat, lon) ? buscarJson(base + CAMPOS_APOIO, 4000).catch(() => null) : null;
+    const consultar = async () => processarPrevisao(conferirTemperatura(await buscarJson(base + CAMPOS_PREVISAO), await apoio));
+    try {
+      return await consultar();
+    } catch (e) {
+      console.warn('Open-Meteo falhou, tentando de novo:', e?.message || e);
+      return consultar();
     }
-
-    // 1. CONSULTA PRINCIPAL: Open-Meteo (leituras de estações e satélites em tempo real exatas)
-    if (lat !== undefined && lon !== undefined && !isNaN(lat) && !isNaN(lon)) {
-      try {
-        const urlMeteo = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,pressure_msl,wind_speed_10m&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum&timezone=auto`;
-        const respMeteo = await fetch(urlMeteo);
-        if (respMeteo.ok) {
-          const dadosMeteo = await respMeteo.json();
-          if (dadosMeteo && dadosMeteo.current) {
-            return processarRespostaOpenMeteo(dadosMeteo, cidade);
-          }
-        }
-      } catch (errMeteo) {
-        console.warn('Open-Meteo falhou, tentando fallback INMET/BrasilAPI:', errMeteo);
-      }
-    }
-
-    // 2. FALLBACK SECUNDÁRIO: Tenta obter por IBGE no INMET direto
-    if (cidade.ibge) {
-      try {
-        const urlInmet = `${ENDPOINT_INMET_PREVISAO}/${cidade.ibge}`;
-        const respInmet = await fetch(urlInmet);
-        if (respInmet.ok) {
-          const dadosInmet = await respInmet.json();
-          const dadosCidade = dadosInmet[cidade.ibge] || dadosInmet;
-          if (dadosCidade && typeof dadosCidade === 'object') {
-            return processarRespostaInmetDireta(dadosCidade, cidade);
-          }
-        }
-      } catch (errInmet) {
-        console.warn('INMET direto não respondeu, usando BrasilAPI:', errInmet);
-      }
-    }
-
-    // 3. FALLBACK TERCIÁRIO: BrasilAPI (CPTEC)
-    const idCidade = cidade.id || (await resolverIdCidadeBrasil(cidade));
-    if (idCidade) {
-      try {
-        const urlBrasil = `${ENDPOINT_BRASILAPI_CLIMA}/${idCidade}/6`;
-        const respBrasil = await fetch(urlBrasil);
-        if (respBrasil.ok) {
-          const dadosBrasil = await respBrasil.json();
-          if (dadosBrasil && dadosBrasil.clima && dadosBrasil.clima.length) {
-            return processarRespostaBrasilApi(dadosBrasil, cidade);
-          }
-        }
-      } catch (errBrasil) {
-        console.warn('Erro na BrasilAPI:', errBrasil);
-      }
-    }
-
-    // 4. Fallback offline final
-    return gerarFallbackBrasil(cidade);
   },
 
-  /**
-   * Obtém GPS do navegador e resolve para município brasileiro
-   */
+  /** Cidade aproximada pela conexão. Pode errar por dezenas de quilômetros: quem chama precisa avisar. */
   async detectarLocalizacaoPorIp() {
     try {
-      const resp = await fetch('https://get.geojs.io/v1/ip/geo.json');
-      if (resp.ok) {
-        const dados = await resp.json();
-        if (dados && dados.latitude && dados.longitude) {
-          return {
-            nome: dados.city || 'São Paulo',
-            estado: extrairUf(dados.region) || dados.region || '',
-            pais: dados.country || 'Brasil',
-            lat: parseFloat(dados.latitude),
-            lon: parseFloat(dados.longitude)
-          };
-        }
-      }
+      const dados = await buscarJson('https://get.geojs.io/v1/ip/geo.json');
+      const lat = parseFloat(dados.latitude), lon = parseFloat(dados.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+      const lugar = dados.city
+        ? { nome: dados.city, estado: extrairUf(dados.region) || dados.region || '', pais: dados.country_code === 'BR' ? 'Brasil' : dados.country || '', lat, lon }
+        : await this.obterNomePorCoordenadas(lat, lon);
+      return { ...lugar, fonte: 'ip' };
     } catch (e) {
       console.warn('Falha na detecção por IP:', e);
+      return null;
     }
-    return null;
   },
 
   async obterGeolocalizacaoAtual() {
@@ -993,299 +636,166 @@ const WeatherAPI = {
     });
   },
 
-  /**
-   * Geocodificação reversa de GPS para cidade e estado do Brasil
-   */
+  /** Nome do lugar do GPS. Sem nome, as coordenadas continuam valendo: o tempo é o de onde a pessoa está. */
   async obterNomePorCoordenadas(lat, lon) {
     try {
-      const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=10&accept-language=pt-BR`;
-      const resposta = await fetch(url, { headers: { 'User-Agent': '8B-Wheater-INMET-Portfolio' } });
-      if (resposta.ok) {
-        const dados = await resposta.json();
-        const endereco = dados.address || {};
-        const nomeCidade = endereco.city || endereco.town || endereco.municipality || endereco.village || 'São Paulo';
-        const estadoUf = extrairUf(endereco.state) || endereco.state || '';
-
-        // Tenta achar o ID da cidade
-        const busca = await this.buscarCidades(nomeCidade);
-        const encontrada = busca.find(b => b.estado === estadoUf) || busca[0];
-
-        if (encontrada) {
-          return { ...encontrada, estado: estadoUf || encontrada.estado, lat, lon };
-        }
-
-        return { nome: nomeCidade, estado: estadoUf, pais: endereco.country || 'Brasil', lat, lon };
-      }
+      const { address = {} } = await buscarJson(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=10&accept-language=pt-BR`);
+      const nome = address.city || address.town || address.municipality || address.village || address.county;
+      if (nome) return { nome, estado: extrairUf(address.state) || address.state || '', pais: address.country || '', lat, lon };
     } catch (e) {
       console.warn('Erro ao resolver coordenadas reversas:', e);
     }
-
-    // Padrão São Paulo
-    return CIDADES_BRASIL_DESTAQUE[0];
+    return { nome: 'Sua localização', estado: '', pais: '', lat, lon };
   }
 };
 
-/**
- * Auxiliar: resolve ID da cidade se não existir no objeto
- */
-async function resolverIdCidadeBrasil(cidade) {
-  if (cidade.id) return cidade.id;
-  const busca = await WeatherAPI.buscarCidades(cidade.nome);
-  const match = busca.find(b => b.estado === cidade.estado) || busca[0];
-  return match ? match.id : 244; // 244 = São Paulo
+/** Busca com limite de tempo: uma fonte travada não pode deixar a página esperando para sempre. */
+async function buscarJson(url, limiteMs = 8000) {
+  const resposta = await fetch(url, { signal: AbortSignal.timeout(limiteMs) });
+  if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
+  return resposta.json();
 }
 
+/** Cidades vindas da BrasilAPI não trazem latitude e longitude: procura e guarda na própria cidade. */
+async function obterCoordenadas(cidade) {
+  if (Number.isFinite(cidade.lat) && Number.isFinite(cidade.lon)) return cidade;
+  const termo = [cidade.nome, cidade.estado, cidade.pais || 'Brasil'].filter(Boolean).join(', ');
+  const [achado] = await buscarJson(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(termo)}&limit=1`);
+  if (!achado) throw new Error(`Sem coordenadas para ${termo}`);
+  cidade.lat = parseFloat(achado.lat);
+  cidade.lon = parseFloat(achado.lon);
+  return cidade;
+}
+
+const ehCodigoDeChuva = (codigo) => (codigo >= 51 && codigo <= 67) || (codigo >= 80 && codigo <= 82);
+const inteiro = (valor) => (Number.isFinite(valor) ? Math.round(valor) : null);
+const umaCasa = (valor) => (Number.isFinite(valor) ? Math.round(valor * 10) / 10 : null);
+const horaDe = (dataHora) => dataHora?.split('T')[1]?.slice(0, 5) ?? null;
+
 /**
- * Processa resposta em tempo real da Open-Meteo API
+ * Céu visto do chão, em código WMO: 0 limpo, 2 parcial, 3 nublado.
+ * O código da fonte soma todas as camadas e chama de nublado um céu só com nuvem alta e fina,
+ * que deixa o sol passar. Aqui a nuvem alta pesa 20%. Comparado com 72 h de observações de
+ * 30 aeroportos brasileiros, o acerto subiu de 35% para 60%, e dizer o oposto do céu real
+ * caiu de 24% para 7% das vezes.
  */
-function processarRespostaOpenMeteo(data, cidade) {
-  const current = data.current || {};
-  const daily = data.daily || {};
-  const hourly = data.hourly || {};
+function codigoDoCeu(baixa, media, alta) {
+  if (![baixa, media, alta].every(Number.isFinite)) return null;
+  const coberto = 100 * (1 - (1 - baixa / 100) * (1 - media / 100) * (1 - (0.2 * alta) / 100));
+  return coberto >= 60 ? 3 : coberto >= 25 ? 2 : 0;
+}
 
-  const tempAtual = Math.round(current.temperature_2m ?? 20);
-  const sensacao = Math.round(current.apparent_temperature ?? tempAtual);
-  const umidade = Math.round(current.relative_humidity_2m ?? 60);
-  const ventoKmH = Math.round(current.wind_speed_10m ?? 10);
-  const probChuvaHoje = daily.precipitation_probability_max?.[0] ?? 0;
-  const precipitacaoDia = Math.round((daily.precipitation_sum?.[0] || 0) * 10) / 10;
-  const precipitacaoInstantanea = Math.round((current.precipitation || 0) * 10) / 10;
-  const precipitacaoMm = precipitacaoInstantanea > 0 ? precipitacaoInstantanea : precipitacaoDia;
-  const pressaoHpa = Math.round(current.pressure_msl || 1013);
-  const codigoClima = current.weather_code ?? 0;
-  const isDay = current.is_day ?? 1;
+const naAmericaDoSul = (lat, lon) => lat > -56 && lat < 13 && lon > -82 && lon < -34;
 
-  // Previsão para os próximos 5 dias com dados diários reais
-  const previsao5Dias = (daily.time || []).slice(0, 5).map((dStr, idx) => ({
-    data: dStr,
-    condicaoTexto: '',
-    tempMax: Math.round(daily.temperature_2m_max?.[idx] ?? tempAtual + 2),
-    tempMin: Math.round(daily.temperature_2m_min?.[idx] ?? tempAtual - 4),
-    codigoClima: daily.weather_code?.[idx] ?? 0,
-    probabilidadeChuva: daily.precipitation_probability_max?.[idx] ?? 0,
-    precipitacaoMm: Math.round((daily.precipitation_sum?.[idx] || 0) * 10) / 10
-  }));
+/**
+ * Peso da segunda fonte, pela diferença de temperatura entre as duas. Quanto mais elas discordam,
+ * menos a segunda pesa: metade até 2° de diferença, nada a partir de 4°. Em 7 dias de medições de 30 aeroportos
+ * brasileiros isso errou menos do que a principal sozinha, em especial na região de São Paulo.
+ */
+const pesoDoApoio = (principal, apoio) => 0.5 * Math.min(1, Math.max(0, (4 - Math.abs(principal - apoio)) / 2));
 
-  // Horários das próximas 16 horas reais
-  // Os horários vêm no fuso da cidade, então o ponto de partida também precisa ser o dela
-  const agoraIsoHour = (current.time || new Date().toISOString()).slice(0, 13);
-  let startIdx = (hourly.time || []).findIndex(t => t.startsWith(agoraIsoHour));
-  if (startIdx === -1) startIdx = new Date().getHours();
+function juntarTemperaturas(principal, apoio) {
+  if (!Number.isFinite(principal) || !Number.isFinite(apoio)) return principal;
+  return principal + (apoio - principal) * pesoDoApoio(principal, apoio);
+}
 
-  const barrasHorarias = [];
-  for (let i = 0; i < 16; i++) {
-    const idx = startIdx + i;
-    if (hourly.time && idx < hourly.time.length) {
-      const horaStr = hourly.time[idx].split('T')[1].slice(0, 5);
-      barrasHorarias.push({
-        hora: horaStr,
-        temperatura: Math.round(hourly.temperature_2m[idx]),
-        codigoClima: hourly.weather_code[idx],
-        isDay: hourly.is_day[idx]
+/** Aplica a segunda fonte à leitura de agora, às horas e às máximas e mínimas de mesmo horário. */
+function conferirTemperatura(dados, apoio) {
+  if (!dados.current || !apoio?.current) return dados;
+  const antes = dados.current.temperature_2m;
+  dados.current.temperature_2m = juntarTemperaturas(antes, apoio.current.temperature_2m);
+  const [umidade, umidadeApoio] = [dados.current.relative_humidity_2m, apoio.current.relative_humidity_2m];
+  if ([antes, apoio.current.temperature_2m, umidade, umidadeApoio].every(Number.isFinite)) {
+    dados.current.relative_humidity_2m = umidade + (umidadeApoio - umidade) * pesoDoApoio(antes, apoio.current.temperature_2m);
+  }
+  if (Number.isFinite(dados.current.apparent_temperature)) dados.current.apparent_temperature += dados.current.temperature_2m - antes;
+  for (const [parte, campos] of [['hourly', ['temperature_2m']], ['daily', ['temperature_2m_max', 'temperature_2m_min']]]) {
+    for (const campo of campos) {
+      dados[parte]?.[campo]?.forEach((valor, i, valores) => {
+        if (dados[parte].time[i] === apoio[parte]?.time?.[i]) valores[i] = juntarTemperaturas(valor, apoio[parte][campo]?.[i]);
       });
     }
   }
-
-  const sunriseStr = daily.sunrise?.[0];
-  const sunsetStr = daily.sunset?.[0];
-  const nascerDoSol = sunriseStr ? sunriseStr.split('T')[1].slice(0, 5) : '05:30';
-  const porDoSol = sunsetStr ? sunsetStr.split('T')[1].slice(0, 5) : '18:18';
-  const uvIndice = Math.round(daily.uv_index_max?.[0] ?? 6);
-
-  return {
-    atual: {
-      temperatura: tempAtual,
-      sensacao: sensacao,
-      umidade: umidade,
-      ventoKmH: ventoKmH,
-      precipitacaoMm: precipitacaoMm,
-      probabilidadeChuva: probChuvaHoje,
-      pressaoHpa: pressaoHpa,
-      codigoClima: codigoClima,
-      condicaoDesc: '',
-      isDay: isDay
-    },
-    diario: previsao5Dias,
-    horario: barrasHorarias.length ? barrasHorarias : gerarBarrasHorariasEstimadas(tempAtual - 4, tempAtual + 2, codigoClima),
-    nascerDoSol: nascerDoSol,
-    porDoSol: porDoSol,
-    uvIndice: uvIndice,
-    desvioUtc: data.utc_offset_seconds,
-    origem: 'open-meteo'
-  };
+  return dados;
 }
 
-/**
- * Processa resposta direta da API do INMET (apiprevmet3)
- */
-function processarRespostaInmetDireta(dadosInmet, cidade) {
-  const datas = Object.keys(dadosInmet);
-  const hojeKey = datas[0];
-  const hoje = dadosInmet[hojeKey];
+/** Troca o código da fonte pelo céu quando não há fenômeno que se note. */
+function ajustarCodigo(codigo, chuvaMm, minimoMm, ceu) {
+  const chuvaImperceptivel = ehCodigoDeChuva(codigo) && Number.isFinite(chuvaMm) && chuvaMm < minimoMm;
+  if (codigo > 3 && !chuvaImperceptivel) return codigo;
+  return ceu ?? (chuvaImperceptivel ? 3 : codigo);
+}
 
-  // Período atual (manhã, tarde ou noite)
-  const agora = new Date();
-  const hora = agora.getHours();
-  const isDay = hora >= 6 && hora < 18 ? 1 : 0;
-  const periodoChave = hora < 12 ? 'manha' : (hora < 18 ? 'tarde' : 'noite');
+/** Transforma a resposta do Open-Meteo no formato da página. */
+function processarPrevisao({ current, hourly = {}, daily = {}, utc_offset_seconds: desvioUtc }) {
+  if (!Number.isFinite(current?.temperature_2m) || !Number.isFinite(current.weather_code)) throw new Error('Resposta sem o tempo de agora');
 
-  const dadosPeriodo = hoje[periodoChave] || hoje.manha || hoje;
-  const tempMax = dadosPeriodo.temp_max || 25;
-  const tempMin = dadosPeriodo.temp_min || 17;
-  const tempAtual = Math.round(tempMin + (tempMax - tempMin) * (isDay ? 0.8 : 0.3));
+  // A chuva de agora vem somada por intervalo (15 minutos); aqui vira milímetros por hora
+  const chuvaPorHora = Number.isFinite(current.precipitation) ? umaCasa((current.precipitation * 3600) / (current.interval || 900)) : null;
+  const atual = {
+    temperatura: Math.round(current.temperature_2m),
+    sensacao: inteiro(current.apparent_temperature),
+    umidade: inteiro(current.relative_humidity_2m),
+    ventoKmH: inteiro(current.wind_speed_10m),
+    precipitacaoMm: chuvaPorHora,
+    pressaoHpa: inteiro(current.pressure_msl),
+    codigoClima: ajustarCodigo(current.weather_code, chuvaPorHora, CHUVA_POR_HORA_MM, codigoDoCeu(current.cloud_cover_low, current.cloud_cover_mid, current.cloud_cover_high)),
+    isDay: current.is_day ?? 1
+  };
 
-  const resumoCondicao = dadosPeriodo.resumo || 'Estável';
+  // Os horários vêm no fuso da cidade, e o ponto de partida também
+  const tempos = hourly.time || [];
+  const agora = tempos.findIndex((t) => t.startsWith(current.time.slice(0, 13)));
 
-  // Previsão para os próximos 5 dias
-  const previsao5Dias = datas.slice(0, 5).map((dKey, idx) => {
-    const dVal = dadosInmet[dKey];
-    const sub = dVal.tarde || dVal.manha || dVal;
+  const horario = [];
+  for (let i = agora; agora >= 0 && i < tempos.length && horario.length < 16; i++) {
+    if (!Number.isFinite(hourly.temperature_2m?.[i]) || !Number.isFinite(hourly.weather_code?.[i])) continue;
+    const chuva = umaCasa(hourly.precipitation?.[i]);
+    horario.push({
+      hora: horaDe(tempos[i]),
+      temperatura: Math.round(hourly.temperature_2m[i]),
+      codigoClima: ajustarCodigo(hourly.weather_code[i], chuva, CHUVA_POR_HORA_MM, codigoDoCeu(hourly.cloud_cover_low?.[i], hourly.cloud_cover_mid?.[i], hourly.cloud_cover_high?.[i])),
+      precipitacaoMm: chuva,
+      isDay: hourly.is_day?.[i] ?? 1
+    });
+  }
+  // A hora em curso mostra a mesma leitura do topo
+  if (horario.length) Object.assign(horario[0], { temperatura: atual.temperatura, codigoClima: atual.codigoClima, precipitacaoMm: atual.precipitacaoMm, isDay: atual.isDay });
+
+  const diario = (daily.time || []).slice(0, 5).map((data, dia) => {
+    const doDia = tempos.map((_, i) => i).filter((i) => tempos[i].startsWith(data));
+    const comSol = doDia.filter((i) => hourly.is_day?.[i]);
+    const horas = comSol.length ? comSol : doDia;
+    const media = (campo) => (horas.length ? horas.reduce((s, i) => s + (hourly[campo]?.[i] ?? NaN), 0) / horas.length : NaN);
+    const ceu = codigoDoCeu(media('cloud_cover_low'), media('cloud_cover_mid'), media('cloud_cover_high'));
+    const chuva = umaCasa(daily.precipitation_sum?.[dia]);
+
+    // O código do dia é o do pior momento: neblina que some cedo não define o dia inteiro
+    const codigo = daily.weather_code?.[dia] ?? null;
+    const ehNeblina = codigo === 45 || codigo === 48;
+    const neblinaBreve = ehNeblina && horas.filter((i) => [45, 48].includes(hourly.weather_code?.[i])).length < 3;
+
+    // Hoje, só interessa a chance das horas que ainda faltam
+    const faltam = dia === 0 && agora >= 0 ? doDia.filter((i) => i >= agora).map((i) => hourly.precipitation_probability?.[i]).filter(Number.isFinite) : [];
     return {
-      data: formatarDataIso(dKey),
-      condicaoTexto: sub.resumo || 'Tempo Estável',
-      tempMax: Math.round(sub.temp_max || 24),
-      tempMin: Math.round(sub.temp_min || 16),
-      codigoClima: converterResumoInmetParaWmo(sub.resumo)
+      data,
+      tempMax: inteiro(daily.temperature_2m_max?.[dia]),
+      tempMin: inteiro(daily.temperature_2m_min?.[dia]),
+      codigoClima: ajustarCodigo(neblinaBreve ? 3 : codigo, chuva, CHUVA_NO_DIA_MM, ceu),
+      probabilidadeChuva: faltam.length ? Math.max(...faltam) : inteiro(daily.precipitation_probability_max?.[dia]),
+      precipitacaoMm: chuva
     };
   });
+  if (diario[0]?.tempMax != null) diario[0].tempMax = Math.max(diario[0].tempMax, atual.temperatura);
+  if (diario[0]?.tempMin != null) diario[0].tempMin = Math.min(diario[0].tempMin, atual.temperatura);
 
   return {
-    atual: {
-      temperatura: tempAtual,
-      sensacao: tempAtual + 1,
-      umidade: dadosPeriodo.umidade_max || 65,
-      ventoKmH: extrairVelocidadeVento(dadosPeriodo.int_vento),
-      precipitacaoMm: resumoCondicao.toLowerCase().includes('chuva') ? 5 : 0,
-      pressaoHpa: 1013,
-      codigoClima: converterResumoInmetParaWmo(resumoCondicao),
-      condicaoDesc: resumoCondicao,
-      isDay: isDay
-    },
-    diario: previsao5Dias,
-    horario: gerarBarrasHorariasEstimadas(tempMin, tempMax, converterResumoInmetParaWmo(resumoCondicao)),
-    nascerDoSol: dadosPeriodo.nascer || '06:05',
-    porDoSol: dadosPeriodo.ocaso || '18:22',
-    uvIndice: 7,
-    origem: 'estimativa'
+    atual, diario, horario, desvioUtc,
+    nascerDoSol: horaDe(daily.sunrise?.[0]),
+    porDoSol: horaDe(daily.sunset?.[0]),
+    uvIndice: inteiro(daily.uv_index_max?.[0]),
+    lidoEm: Date.now()
   };
-}
-
-/**
- * Processa resposta da BrasilAPI (CPTEC / INMET)
- */
-function processarRespostaBrasilApi(dadosBrasil, cidade) {
-  const listaClima = dadosBrasil.clima || [];
-  const hoje = listaClima[0] || {};
-
-  const agora = new Date();
-  const hora = agora.getHours();
-  const isDay = hora >= 6 && hora < 18 ? 1 : 0;
-
-  const tempMax = hoje.max ?? 25;
-  const tempMin = hoje.min ?? 17;
-  const tempAtual = Math.round(tempMin + (tempMax - tempMin) * (isDay ? 0.78 : 0.35));
-
-  const previsao5Dias = listaClima.slice(0, 5).map((item, idx) => ({
-    data: item.data,
-    condicaoTexto: item.condicao_desc || 'Tempo Estável',
-    tempMax: Math.round(item.max),
-    tempMin: Math.round(item.min),
-    codigoClima: converterCptecParaWmo(item.condicao)
-  }));
-
-  const codClima = converterCptecParaWmo(hoje.condicao);
-
-  return {
-    atual: {
-      temperatura: tempAtual,
-      sensacao: tempAtual + 1,
-      umidade: 62,
-      ventoKmH: 14,
-      precipitacaoMm: hoje.condicao === 'c' || hoje.condicao === 't' ? 6 : 0,
-      pressaoHpa: 1014,
-      codigoClima: codClima,
-      condicaoDesc: hoje.condicao_desc || 'Ensolarado',
-      isDay: isDay
-    },
-    diario: previsao5Dias,
-    horario: gerarBarrasHorariasEstimadas(tempMin, tempMax, codClima),
-    nascerDoSol: '06:08',
-    porDoSol: '18:25',
-    uvIndice: hoje.indice_uv || 8,
-    origem: 'estimativa'
-  };
-}
-
-/**
- * Converte siglas de condições do CPTEC/INMET para códigos universais WMO
- */
-function converterCptecParaWmo(sigla) {
-  switch ((sigla || '').toLowerCase()) {
-    case 'cl': // Céu Claro
-    case 'ps': // Predomínio de Sol
-      return 0;
-    case 'pn': // Parcialmente Nublado
-    case 'in': // Instável
-      return 2;
-    case 'e':  // Encoberto
-      return 3;
-    case 'nv': // Nevoeiro
-      return 45;
-    case 'cv': // Chuvisco
-    case 'ci': // Chuvas Isoladas
-      return 51;
-    case 'c':  // Chuva
-    case 'p':  // Pancadas
-    case 'ch': // Chuvoso
-    case 'cm': // Chuva pela Manhã
-    case 'cn': // Chuva a Noite
-      return 63;
-    case 'g':  // Geada
-    case 'n':  // Neve
-      return 71;
-    case 't':  // Tempestade
-      return 95;
-    default:
-      return 0;
-  }
-}
-
-/**
- * Converte descrição textual do INMET para WMO
- */
-function converterResumoInmetParaWmo(resumo) {
-  const r = (resumo || '').toLowerCase();
-  if (r.includes('tempestade') || r.includes('trovoada')) return 95;
-  if (r.includes('chuva forte') || r.includes('pancadas')) return 63;
-  if (r.includes('chuva fraca') || r.includes('chuva leve') || r.includes('chuvisco') || r.includes('garoa') || r.includes('isolada') || r.includes('esparsa')) return 51;
-  if (r.includes('chuva') || r.includes('chuvoso')) return 63;
-  if (r.includes('nevoeiro') || r.includes('névoa')) return 45;
-  if (r.includes('neve') || r.includes('geada')) return 71;
-  if (r.includes('encoberto') || r.includes('muitas nuvens')) return 3;
-  if (r.includes('parcialmente') || r.includes('poucas nuvens')) return 2;
-  return 0; // Céu claro / ensolarado
-}
-
-/**
- * Converte velocidade textual de vento do INMET (ex: "Fracos", "Moderados") em km/h
- */
-function extrairVelocidadeVento(intVento) {
-  const v = (intVento || '').toLowerCase();
-  if (v.includes('forte')) return 28;
-  if (v.includes('moderado')) return 18;
-  return 12; // Fracos
-}
-
-/**
- * Converte DD/MM/AAAA para AAAA-MM-DD
- */
-function formatarDataIso(dataStr) {
-  if (!dataStr) return '';
-  if (dataStr.includes('/')) {
-    const [d, m, y] = dataStr.split('/');
-    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-  }
-  return dataStr;
 }
 
 /**
@@ -1302,70 +812,6 @@ function extrairUf(nomeEstado) {
     'rondônia': 'RO', 'tocantins': 'TO', 'acre': 'AC', 'amapá': 'AP', 'roraima': 'RR'
   };
   return mapa[(nomeEstado || '').toLowerCase()] || '';
-}
-
-/**
- * Gera barras horárias realistas para o modal com base nas temperaturas
- */
-function gerarBarrasHorariasEstimadas(min, max, codClima) {
-  const horas = [];
-  const agora = new Date();
-  const horaAtual = agora.getHours();
-
-  for (let i = 0; i < 16; i++) {
-    const h = (horaAtual + i) % 24;
-    const ciclo = Math.sin(((h - 6) / 24) * Math.PI * 2);
-    const temp = Math.round(min + (max - min) * Math.max(0, Math.min(1, (ciclo + 1) / 2)));
-    horas.push({
-      hora: `${String(h).padStart(2, '0')}:00`,
-      temperatura: temp,
-      codigoClima: codClima,
-      isDay: h >= 6 && h < 18 ? 1 : 0
-    });
-  }
-  return horas;
-}
-
-/**
- * Fallback realista para cidades brasileiras em caso de rede desconectada
- */
-function gerarFallbackBrasil(cidade) {
-  const agora = new Date();
-  const hora = agora.getHours();
-  const isDay = hora >= 6 && hora < 18 ? 1 : 0;
-
-  const previsao5Dias = [];
-  for (let i = 0; i < 5; i++) {
-    const d = new Date();
-    d.setDate(agora.getDate() + i);
-    previsao5Dias.push({
-      data: d.toISOString().split('T')[0],
-      condicaoTexto: i === 1 ? 'Chuva' : (i === 3 ? 'Parcialmente Nublado' : 'Ensolarado'),
-      tempMax: 26 - i,
-      tempMin: 18 - i,
-      codigoClima: [0, 63, 0, 2, 0][i % 5]
-    });
-  }
-
-  return {
-    atual: {
-      temperatura: 24,
-      sensacao: 25,
-      umidade: 60,
-      ventoKmH: 14,
-      precipitacaoMm: 0,
-      pressaoHpa: 1014,
-      codigoClima: 0,
-      condicaoDesc: 'Ensolarado',
-      isDay: isDay
-    },
-    diario: previsao5Dias,
-    horario: gerarBarrasHorariasEstimadas(18, 26, 0),
-    nascerDoSol: '06:06',
-    porDoSol: '18:24',
-    uvIndice: 7,
-    origem: 'exemplo'
-  };
 }
 
 /**
@@ -1401,6 +847,11 @@ const Resumo = {
     return Number.isFinite(valor) ? `${Math.round(valor)}°` : '--°';
   },
 
+  /** Número com unidade; "--" quando a fonte não mandou a medição. */
+  medida(valor, unidade) {
+    return `${Number.isFinite(valor) ? valor : '--'}${unidade}`;
+  },
+
   milimetros(valor) {
     return `${(Number(valor) || 0).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mm`;
   },
@@ -1433,11 +884,12 @@ const Resumo = {
     const ceu = FRASES[condicao] || (condicao || '').toLowerCase();
     const linhas = [
       `${cidade} está com ${this.graus(temperatura)},`,
-      Math.round(sensacao) === Math.round(temperatura) ? `com ${ceu}.` : `sensação de ${this.graus(sensacao)} e ${ceu}.`
+      !Number.isFinite(sensacao) || Math.round(sensacao) === Math.round(temperatura) ? `com ${ceu}.` : `sensação de ${this.graus(sensacao)} e ${ceu}.`
     ];
     if (hoje) {
-      linhas.push(`Hoje fica entre ${this.graus(hoje.tempMin)} e ${this.graus(hoje.tempMax)},`);
-      linhas.push(hoje.chanceDeChuva > 0 ? `com ${hoje.chanceDeChuva}% de chance de chuva.` : 'sem previsão de chuva.');
+      const temChance = Number.isFinite(hoje.chanceDeChuva);
+      linhas.push(`Hoje fica entre ${this.graus(hoje.tempMin)} e ${this.graus(hoje.tempMax)}${temChance ? ',' : '.'}`);
+      if (temChance) linhas.push(hoje.chanceDeChuva > 0 ? `com ${hoje.chanceDeChuva}% de chance de chuva.` : 'sem previsão de chuva.');
     }
     return linhas;
   },
@@ -1474,7 +926,7 @@ const Resumo = {
  * texto em LICENCAS.md): React virou JavaScript puro, o amarelo virou azul e
  * cada efeito passou a servir a uma informação do clima.
  *
- *   - Abertura: um ponto vira nuvem, a nuvem vira chuva e a chuva inunda a tela.
+ *   - Abertura: um ponto se abre na nuvem da logo, pinga, vira chuva e a chuva inunda a tela.
  *   - Topo: tinta preta segue o ponteiro; sobre as letras ela vira cromo.
  *   - Cena: o painel cresce até ocupar a tela conforme a rolagem.
  *   - Resumo: a borda azul se curva e as frases sobem uma a uma.
@@ -1484,12 +936,11 @@ const Resumo = {
 
 /* Linha do tempo da abertura, em segundos */
 const TEMPO = {
-  nuvemAzul: [0.82, 1.0],
-  saidaAbertura: [2.35, 2.75],
-  topo: 2.4,
-  escrita: [2.75, 3.6],
-  risco: [2.7, 3.9],
-  console: [2.9, 3.5]
+  saidaAbertura: [2.7, 3.1],
+  topo: 2.75,
+  escrita: [3.1, 3.95],
+  risco: [3.05, 4.25],
+  console: [3.25, 3.85]
 };
 const FIM_ABERTURA = TEMPO.saidaAbertura[1];
 const MAX_GOTAS = 64;
@@ -1548,8 +999,9 @@ void main(){
   gl_FragColor=vec4(cor*a,a);
 }`;
 
-// Abertura: seis pontos formam uma nuvem; depois um campo de pontos cresce do
-// centro, derrete em listras de chuva a 45 graus e inunda a tela de azul.
+// Abertura: um ponto se divide nas seis bolas da nuvem da logo e solta os três pingos
+// (mesmo desenho do <svg> em .nome, no index.html, na escala L); depois um campo de
+// pontos cresce do centro, derrete em listras de chuva a 45 graus e inunda a tela de azul.
 const FRAG_ABERTURA = `
 precision highp float;
 uniform vec2 uRes;uniform float uEsc;uniform float uT;uniform vec3 uAzul;
@@ -1557,15 +1009,20 @@ float juntar(float a,float b,float k){float h=clamp(.5+.5*(b-a)/k,0.,1.);return 
 float l1(float x){return clamp(x,0.,1.);}
 float tr(float t,float a,float b){return l1((t-a)/(b-a));}
 float sf(float x){return 1.-pow(1.-x,3.);}
-float nuvem(vec2 q,float t){
-  float nasce=sf(tr(t,0.,.28));float abre=sf(tr(t,.3,.8));
-  float r=7.*nasce+1.5*abre;float k=7.*abre+.01;
-  float d=length(q-vec2(-6.,-7.)*abre)-(r+2.5*abre);
-  d=juntar(d,length(q-vec2(7.,-4.)*abre)-(r+.5*abre),k);
-  d=juntar(d,length(q-vec2(-19.,5.)*abre)-(r-1.*abre),k);
-  d=juntar(d,length(q-vec2(-6.,6.)*abre)-r,k);
-  d=juntar(d,length(q-vec2(7.,6.)*abre)-r,k);
-  d=juntar(d,length(q-vec2(19.,5.)*abre)-(r-1.*abre),k);
+const float L=3.6;
+float pingo(vec2 q,float x,float cai){return length(q-vec2(x,.7+8.*cai)*L)-2.*L*cai;}
+float logo(vec2 q,float t){
+  float nasce=sf(tr(t,0.,.25));float abre=sf(tr(t,.25,.75));
+  float r=mix(9.*nasce,3.4*L,abre);float k=40.*abre*(1.-abre)+.01;vec2 s=vec2(L)*abre;
+  float d=length(q-vec2(-4.,-7.3)*s)-r;
+  d=juntar(d,length(q-vec2(4.,-7.3)*s)-r,k);
+  d=juntar(d,length(q-vec2(-12.,.7)*s)-r,k);
+  d=juntar(d,length(q-vec2(-4.,.7)*s)-r,k);
+  d=juntar(d,length(q-vec2(4.,.7)*s)-r,k);
+  d=juntar(d,length(q-vec2(12.,.7)*s)-r,k);
+  d=min(d,pingo(q,-8.,sf(tr(t,.6,.88))));
+  d=min(d,pingo(q,0.,sf(tr(t,.68,.96))));
+  d=min(d,pingo(q,8.,sf(tr(t,.76,1.04))));
   return d;}
 float chuva(vec2 q,float t,float maxD){
   float g=34.;mat2 R=mat2(.7071,-.7071,.7071,.7071);vec2 p=R*q;vec2 cel=floor(p/g);float d=1e5;
@@ -1587,12 +1044,13 @@ void main(){
   float maxD=length(uRes/uEsc)*.5;
   vec3 noite=mix(vec3(.012,.03,.09),vec3(.04,.11,.3),l1(.5-q.y/(uRes.y/uEsc)+.2));
   vec3 cor=noite;
-  float mA=(1.-smoothstep(-.8,.8,nuvem(q,uT)))*(1.-tr(uT,1.05,1.35));
-  cor=mix(cor,mix(vec3(1.),uAzul,tr(uT,.82,1.)),mA);
-  float fa=1.-smoothstep(-.8,.8,chuva(q,uT,maxD));
-  float fr=1.-smoothstep(-.8,.8,chuva(q+vec2(1.6,0.),uT,maxD));
-  float fb=1.-smoothstep(-.8,.8,chuva(q-vec2(1.6,0.),uT,maxD));
-  vec3 gota=mix(vec3(1.),uAzul,tr(uT,1.8,2.3));
+  float mA=(1.-smoothstep(-.8,.8,logo(q,uT)))*(1.-tr(uT,1.4,1.7));
+  cor=mix(cor,mix(vec3(1.),uAzul,tr(uT,1.1,1.35)),mA);
+  float tc=uT-.35; // a chuva espera a logo ficar inteira por um instante
+  float fa=1.-smoothstep(-.8,.8,chuva(q,tc,maxD));
+  float fr=1.-smoothstep(-.8,.8,chuva(q+vec2(1.6,0.),tc,maxD));
+  float fb=1.-smoothstep(-.8,.8,chuva(q-vec2(1.6,0.),tc,maxD));
+  vec3 gota=mix(vec3(1.),uAzul,tr(tc,1.8,2.3));
   gl_FragColor=vec4(mix(cor.r,gota.r,fr),mix(cor.g,gota.g,fa),mix(cor.b,gota.b,fb),1.);
 }`;
 
@@ -1880,10 +1338,10 @@ function iniciarTinta() {
       const linhas = linhasEscritas();
       linhas.forEach((l, i) => l.style.setProperty('--w', `${(limitar01(p * linhas.length - i) * 106).toFixed(1)}%`));
 
-      // o console sobe e flutua
+      // o console sobe e fica parado: flutuando, a tela em pixel art cairia em posições quebradas e tremeria
       const k = parado ? 1 : suaveFim(trecho(t, TEMPO.console));
       el.console.style.opacity = k.toFixed(3);
-      el.console.style.transform = parado ? 'none' : `translateY(${((1 - k) * 40 + Math.sin(tn * 1.3) * 6).toFixed(1)}px) rotate(${(Math.sin(tn * 0.7) * 2.2).toFixed(2)}deg)`;
+      el.console.style.transform = k < 1 ? `translateY(${((1 - k) * 40).toFixed(1)}px)` : 'none';
 
       const gotas = [];
       const un = caixaNum.h / 180;
@@ -1924,7 +1382,8 @@ function iniciarTinta() {
       el.cartaoCena.style.clipPath = `inset(${iy.toFixed(2)}% ${ix.toFixed(2)}% 0% ${ix.toFixed(2)}% round ${canto} ${canto} 0 0)`;
       el.cartaoCena.style.setProperty('--recuo', `${ix.toFixed(2)}%`);
       // só a ilustração recebe o zoom: a chuva por cima ficaria cara de redesenhar a cada escala
-      el.fundoCena.style.transform = `scale(${(1.14 - k * 0.12 + (parado ? 0 : Math.sin(tn * 0.5) * 0.01)).toFixed(4)})`;
+      // e termina sem zoom, com cada quadradinho da arte em pixels inteiros
+      el.fundoCena.style.transform = k < 1 ? `scale(${(1 + (1 - k) * 0.12).toFixed(4)})` : 'none';
     }
 
     // resumo: a borda azul se curva e as frases sobem
@@ -2011,7 +1470,7 @@ function iniciarTinta() {
 /**
  * 8B Wheater — Controlador da página
  * -----------------------------------
- * Coordena localização, busca, dados do clima, simulador, sons e painéis.
+ * Coordena localização, busca, dados do clima, simulador e painéis.
  * O visual líquido fica em tinta.js e os textos em resumo.js.
  */
 
@@ -2020,7 +1479,6 @@ const Estado = {
   cidadeAtual: null,
   dadosClima: null,
   dadosReais: null, // cópia da última leitura enquanto o simulador está ligado
-  config: Storage.obterConfiguracoes(),
   temporizadorRaio: null,
   modoSimulacao: null,
   pedido: 0,
@@ -2030,7 +1488,7 @@ const Estado = {
 
 const $ = (id) => document.getElementById(id);
 const DOM = {
-  btnGps: $('btnGps'), btnToggleSom: $('btnToggleSom'),
+  btnGps: $('btnGps'),
   tituloLeitor: $('tituloLeitor'), hudValorTemp: $('hudValorTemp'), hudNomeCondicao: $('hudNomeCondicao'), hudNomeCidade: $('hudNomeCidade'),
   hudSensacaoTermica: $('hudSensacaoTermica'), hudUmidade: $('hudUmidade'), hudVento: $('hudVento'), hudPrecipitacao: $('hudPrecipitacao'),
   btnFavoritar: $('btnFavoritar'), avisoDados: $('avisoDados'), btnAtualizarTempo: $('btnAtualizarTempo'), btnCompartilhar: $('btnCompartilhar'),
@@ -2049,14 +1507,14 @@ const DOM = {
 
 // Capitais sugeridas em um clique
 const SUGESTOES = [
-  { nome: 'São Paulo', estado: 'SP', id: 244, ibge: '3550308', lat: -23.5475, lon: -46.6361 },
-  { nome: 'Rio de Janeiro', estado: 'RJ', id: 241, ibge: '3304557', lat: -22.9068, lon: -43.1729 },
-  { nome: 'Brasília', estado: 'DF', id: 61, ibge: '5300108', lat: -15.7939, lon: -47.8828 },
-  { nome: 'Salvador', estado: 'BA', id: 243, ibge: '2927408', lat: -12.9714, lon: -38.5014 },
-  { nome: 'Belo Horizonte', estado: 'MG', id: 222, ibge: '3106200', lat: -19.9208, lon: -43.9378 },
-  { nome: 'Curitiba', estado: 'PR', id: 227, ibge: '4106902', lat: -25.4297, lon: -49.2711 },
-  { nome: 'Porto Alegre', estado: 'RS', id: 237, ibge: '4314902', lat: -30.0331, lon: -51.23 },
-  { nome: 'Recife', estado: 'PE', id: 239, ibge: '2611606', lat: -8.0476, lon: -34.877 }
+  { nome: 'São Paulo', estado: 'SP', lat: -23.5475, lon: -46.6361 },
+  { nome: 'Rio de Janeiro', estado: 'RJ', lat: -22.9068, lon: -43.1729 },
+  { nome: 'Brasília', estado: 'DF', lat: -15.7939, lon: -47.8828 },
+  { nome: 'Salvador', estado: 'BA', lat: -12.9714, lon: -38.5014 },
+  { nome: 'Belo Horizonte', estado: 'MG', lat: -19.9208, lon: -43.9378 },
+  { nome: 'Curitiba', estado: 'PR', lat: -25.4297, lon: -49.2711 },
+  { nome: 'Porto Alegre', estado: 'RS', lat: -30.0331, lon: -51.23 },
+  { nome: 'Recife', estado: 'PE', lat: -8.0476, lon: -34.877 }
 ].map((c) => ({ ...c, pais: 'Brasil' }));
 
 let tinta = null;
@@ -2078,20 +1536,26 @@ function criar(tag, props = {}, ...filhos) {
 document.addEventListener('DOMContentLoaded', async () => {
   montarCeus();
   montarCartoes();
-  AudioFX.definirAtivo(Estado.config.somAtivo);
-  atualizarBotaoSom();
   vincularEventos();
   tinta = iniciarTinta();
   iniciarAutoAtualizacao();
 
-  if (Storage.temLocalizacaoDefinida()) {
-    await carregarClima(Storage.obterLocalizacaoUsuario());
+  // A cidade adivinhada pela conexão é procurada de novo a cada visita, até a pessoa escolher uma
+  const salva = Storage.temLocalizacaoDefinida() ? Storage.obterLocalizacaoUsuario() : null;
+  if (salva && salva.fonte !== 'ip') {
+    await carregarClima(salva);
+    if (salva.fonte === 'gps') acompanharGps();
     return;
   }
-  const localDetectado = await WeatherAPI.detectarLocalizacaoPorIp();
+  const localDetectado = (await WeatherAPI.detectarLocalizacaoPorIp()) || salva;
   if (localDetectado) {
     Storage.salvarLocalizacaoUsuario(localDetectado);
     await carregarClima(localDetectado);
+    // A conexão costuma apontar a cidade vizinha: pede ao navegador o lugar exato, como fazem o Windows e o celular
+    depoisDaAbertura(async () => {
+      exibirToast('Local aproximado. Permita a localização ou busque sua cidade', 6000);
+      await acompanharGps(true);
+    });
   } else {
     await carregarClima({ ...SUGESTOES[0] });
     depoisDaAbertura(() => abrirPainelCidade('sugestoes', true));
@@ -2104,42 +1568,49 @@ function depoisDaAbertura(acao) {
   else document.addEventListener('abertura:fim', acao, { once: true });
 }
 
-let timerAutoAtualizacao = null;
+/* A fonte publica uma leitura nova a cada 15 minutos. A página confere a cada 5, e também
+   assim que a aba volta a aparecer ou a internet volta. A simulação nunca é sobrescrita. */
+const INTERVALO_ATUALIZACAO = 5 * 60000;
 function iniciarAutoAtualizacao() {
-  clearInterval(timerAutoAtualizacao);
-  // Consulta o clima de novo a cada minuto; a simulação manual não é sobrescrita
-  timerAutoAtualizacao = setInterval(() => {
-    if (!Estado.modoSimulacao && Estado.cidadeAtual && !document.hidden) carregarClima(Estado.cidadeAtual, true);
-  }, 60000);
+  const atualizar = (idadeMinima) => {
+    if (Estado.modoSimulacao || !Estado.cidadeAtual || document.hidden) return;
+    if (Date.now() - (Estado.dadosClima?.lidoEm ?? 0) >= idadeMinima) carregarClima(Estado.cidadeAtual, true);
+  };
+  setInterval(() => atualizar(INTERVALO_ATUALIZACAO), 60000); // se uma consulta falhar, tenta de novo no minuto seguinte
+  document.addEventListener('visibilitychange', () => atualizar(60000));
+  window.addEventListener('online', () => atualizar(0));
 }
 
-/* ==========================================================================
-   SOM
-   ========================================================================== */
-function alternarSom() {
-  Estado.config.somAtivo = !Estado.config.somAtivo;
-  AudioFX.definirAtivo(Estado.config.somAtivo);
-  Storage.salvarConfiguracoes({ somAtivo: Estado.config.somAtivo });
-  atualizarBotaoSom();
-  if (Estado.config.somAtivo) AudioFX.bip();
-  exibirToast(Estado.config.somAtivo ? 'Sons ligados' : 'Sons desligados');
-}
-
-function atualizarBotaoSom() {
-  DOM.btnToggleSom.querySelector('.so-largo').textContent = Estado.config.somAtivo ? '\u00a0ligado' : '\u00a0desligado';
-  DOM.btnToggleSom.setAttribute('aria-pressed', String(Estado.config.somAtivo));
+/**
+ * Quem usa o GPS vê o tempo de onde está: se mudou de lugar desde a última visita, a cidade muda junto.
+ * Com `pedir`, o navegador pode perguntar pela permissão; sem ele, só age se ela já foi dada.
+ */
+async function acompanharGps(pedir = false) {
+  try {
+    const permissao = await navigator.permissions.query({ name: 'geolocation' });
+    if (permissao.state === 'denied' || (!pedir && permissao.state !== 'granted')) return;
+    const antes = Estado.cidadeAtual;
+    const { lat, lon } = await WeatherAPI.obterGeolocalizacaoAtual();
+    const km = 111 * Math.hypot(lat - antes.lat, (lon - antes.lon) * Math.cos((lat * Math.PI) / 180));
+    if (km < 3 && antes.fonte === 'gps') return;
+    const cidade = { ...(await WeatherAPI.obterNomePorCoordenadas(lat, lon)), fonte: 'gps' };
+    if (Estado.cidadeAtual !== antes) return; // outra cidade foi escolhida enquanto isso
+    Storage.salvarLocalizacaoUsuario(cidade);
+    if (await carregarClima(cidade)) exibirToast(`Mostrando ${cidade.nome}`);
+  } catch (e) {
+    console.warn('Não deu para conferir a posição:', e?.message || e);
+  }
 }
 
 /* ==========================================================================
    CARREGAMENTO DO CLIMA
    ========================================================================== */
 async function definirLocalizacaoViaGps() {
-  AudioFX.clique();
   const avisar = (texto) => (DOM.painelCidade.open ? (DOM.estadoBusca.textContent = texto) : exibirToast(texto));
   avisar('Procurando sua localização...');
   try {
     const coords = await WeatherAPI.obterGeolocalizacaoAtual();
-    const cidade = await WeatherAPI.obterNomePorCoordenadas(coords.lat, coords.lon);
+    const cidade = { ...(await WeatherAPI.obterNomePorCoordenadas(coords.lat, coords.lon)), fonte: 'gps' };
     Storage.salvarLocalizacaoUsuario(cidade);
     fecharDialogo(DOM.painelCidade);
     if (await carregarClima(cidade)) exibirToast(`Mostrando ${cidade.nome}`);
@@ -2151,7 +1622,6 @@ async function definirLocalizacaoViaGps() {
 }
 
 async function selecionarCidade(cidade, salvarComoPadrao = false) {
-  AudioFX.clique();
   if (salvarComoPadrao) Storage.salvarLocalizacaoUsuario(cidade);
   else Storage.adicionarHistorico(cidade);
   fecharDialogo(DOM.painelCidade);
@@ -2164,7 +1634,8 @@ async function carregarClima(cidade, silencioso = false) {
   if (!cidade || (!cidade.nome && cidade.lat === undefined)) return false;
 
   const pedido = ++Estado.pedido;
-  const mesmaCidade = Estado.cidadeAtual && Resumo.lugar(Estado.cidadeAtual) === Resumo.lugar(cidade);
+  const antes = Estado.cidadeAtual;
+  const mesmaCidade = antes && Resumo.lugar(antes) === Resumo.lugar(cidade) && antes.lat === cidade.lat && antes.lon === cidade.lon;
   const anterior = Estado.dadosClima;
   Estado.cidadeAtual = cidade;
 
@@ -2186,13 +1657,12 @@ async function carregarClima(cidade, silencioso = false) {
   if (pedido !== Estado.pedido) return false; // outra cidade foi escolhida enquanto isso
   document.body.removeAttribute('aria-busy');
 
-  // Sem conexão: mantém a última leitura real da mesma cidade em vez de trocar por números de exemplo
-  const semDados = !dados || dados.origem === 'exemplo';
-  if (semDados && mesmaCidade && anterior && anterior.origem !== 'exemplo' && !Estado.modoSimulacao) {
-    mostrarAviso(`Sem conexão. Estes são os dados das ${Estado.atualizadoEm}.`);
-    return false;
-  }
+  // Sem resposta: fica a última leitura real do mesmo lugar, com a hora dela. Nunca números inventados.
+  const chegou = Boolean(dados);
+  if (chegou) Storage.salvarLeitura(cidade, dados);
+  else dados = (mesmaCidade && !Estado.modoSimulacao && anterior) || Storage.obterLeitura(cidade);
   if (!dados) {
+    if (!mesmaCidade) limparLeitura();
     mostrarAviso('Não foi possível carregar o tempo. Confira a conexão e toque em Atualizar.');
     return false;
   }
@@ -2200,18 +1670,37 @@ async function carregarClima(cidade, silencioso = false) {
   Estado.dadosClima = dados;
   Estado.dadosReais = null;
   Estado.modoSimulacao = null;
-  Estado.atualizadoEm = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  mostrarAviso(
-    dados.origem === 'exemplo' ? 'Sem conexão. Estes números são só um exemplo, não o tempo real.'
-      : dados.origem === 'estimativa' ? 'A fonte principal não respondeu. Parte dos números é estimativa.' : ''
-  );
+  Estado.atualizadoEm = new Date(dados.lidoEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  mostrarAviso(chegou ? '' : `Sem resposta da fonte do tempo. Estes são os dados das ${Estado.atualizadoEm}.`);
   renderizarDadosClima(!silencioso);
+  if (!chegou) return false;
 
-  if (!silencioso) AudioFX.bip();
-  else if (anterior && (anterior.atual.codigoClima !== dados.atual.codigoClima || anterior.atual.temperatura !== dados.atual.temperatura)) {
+  if (silencioso && anterior && (anterior.atual.codigoClima !== dados.atual.codigoClima || anterior.atual.temperatura !== dados.atual.temperatura)) {
     exibirToast(`O tempo mudou: ${Resumo.graus(dados.atual.temperatura)}, ${interpretarAtual().nome.toLowerCase()}`);
   }
-  return !semDados;
+  return true;
+}
+
+/** Tira da tela os números da cidade anterior quando a nova não carregou. */
+function limparLeitura() {
+  Estado.dadosClima = null;
+  Estado.dadosReais = null;
+  Estado.modoSimulacao = null;
+  DOM.avisoSimulacao.hidden = true;
+  [DOM.hudValorTemp, DOM.telaTemp].forEach((el) => { el.textContent = '--°'; });
+  DOM.hudSensacaoTermica.textContent = 'Sensação de --°';
+  DOM.hudUmidade.textContent = '--%';
+  DOM.hudVento.textContent = '-- km/h';
+  DOM.hudPrecipitacao.textContent = '-- mm';
+  DOM.tituloLeitor.textContent = `${Resumo.lugar(Estado.cidadeAtual)}: sem dados do tempo`;
+  document.title = `${Estado.cidadeAtual.nome} | 8B Wheater`;
+  escreverCondicao('sem dados', false);
+  DOM.cenaLugar.textContent = Estado.cidadeAtual.nome;
+  DOM.cenaDescricao.textContent = 'Sem dados do tempo.';
+  DOM.listaHoras.hidden = true;
+  DOM.frasesResumo.replaceChildren();
+  cartoes.forEach((c) => { c.raiz.hidden = true; });
+  tinta?.atualizar();
 }
 
 function mostrarAviso(texto) {
@@ -2223,19 +1712,13 @@ function mostrarAviso(texto) {
    RENDERIZAÇÃO
    ========================================================================== */
 function interpretarAtual() {
-  const { atual, porDoSol, nascerDoSol, desvioUtc } = Estado.dadosClima;
+  const { atual, porDoSol, desvioUtc } = Estado.dadosClima;
   return WeatherInterpreter.interpretar(atual.codigoClima, atual.isDay, {
     porDoSol: Estado.modoSimulacao ? null : porDoSol,
-    nascerDoSol: Estado.modoSimulacao ? null : nascerDoSol,
     precipitacaoMm: atual.precipitacaoMm,
     horaAtual: Resumo.horaNaCidade(desvioUtc),
-    forcarEntardecer: (Estado.modoSimulacao || '').startsWith('entardecer') || atual.codigoClima === 800,
-    forcarDiaNoite: Boolean(Estado.modoSimulacao)
+    forcarEntardecer: (Estado.modoSimulacao || '').startsWith('entardecer') || atual.codigoClima === 800
   });
-}
-
-function chanceDeChuva(dia) {
-  return dia.probabilidadeChuva ?? WeatherInterpreter.obterProbabilidadeChuva(dia.codigoClima, dia.precipitacaoMm);
 }
 
 function renderizarDadosClima(comRisco = false) {
@@ -2244,17 +1727,17 @@ function renderizarDadosClima(comRisco = false) {
   const interp = interpretarAtual();
   const lugar = Resumo.lugar(Estado.cidadeAtual);
   const graus = Resumo.graus(atual.temperatura);
-  const hoje = diario?.[0] ? { ...diario[0], chanceDeChuva: chanceDeChuva(diario[0]) } : null;
+  const hoje = diario?.[0] ? { ...diario[0], chanceDeChuva: diario[0].probabilidadeChuva } : null;
 
   // Topo
   DOM.hudValorTemp.textContent = graus;
   DOM.telaTemp.textContent = graus;
   DOM.hudNomeCidade.textContent = lugar;
-  DOM.hudSensacaoTermica.textContent = `Sensação de ${Resumo.graus(atual.sensacao)}`;
+  DOM.hudSensacaoTermica.textContent = `Sensação de ${Resumo.graus(atual.sensacao)}${Estado.modoSimulacao ? '' : `, atualizado às ${Estado.atualizadoEm}`}`;
   DOM.tituloLeitor.textContent = `${lugar}: ${graus}, ${interp.nome.toLowerCase()}`;
-  DOM.hudUmidade.textContent = `${atual.umidade}%`;
-  DOM.hudVento.textContent = `${atual.ventoKmH} km/h`;
-  DOM.hudPrecipitacao.textContent = atual.precipitacaoMm > 0 || !hoje?.chanceDeChuva ? Resumo.milimetros(atual.precipitacaoMm) : `${hoje.chanceDeChuva}% de chance`;
+  DOM.hudUmidade.textContent = Resumo.medida(atual.umidade, '%');
+  DOM.hudVento.textContent = Resumo.medida(atual.ventoKmH, ' km/h');
+  DOM.hudPrecipitacao.textContent = hoje?.precipitacaoMm > 0 || !hoje?.chanceDeChuva ? Resumo.milimetros(hoje?.precipitacaoMm) : `${hoje.chanceDeChuva}% de chance`;
   document.title = `${graus} em ${Estado.cidadeAtual.nome} | 8B Wheater`;
   escreverCondicao(interp.nome, comRisco);
 
@@ -2292,7 +1775,9 @@ function escreverCondicao(nome, comRisco) {
 
 /* ---------- céu em pixel art: o mesmo no console e na cena ----------
    Cada cenário é um vetor de 200 KB. Ele é desenhado uma vez em um canvas e a placa de
-   vídeo cuida do zoom; como <img>, o Firefox redesenhava o vetor inteiro a cada quadro. */
+   vídeo cuida do zoom; como <img>, o Firefox redesenhava o vetor inteiro a cada quadro.
+   Cada quadradinho da arte ocupa um número inteiro de pixels da tela e fica parado: em
+   posição ou tamanho quebrado as bordas mudam de cor a cada quadro e a arte parece tremer. */
 const ARTE = { largura: 320, altura: 180 };
 const ceus = [];
 function montarCeus() {
@@ -2313,11 +1798,16 @@ function montarCeus() {
   new IntersectionObserver(([i]) => DOM.avisoSimulacao.classList.toggle('recuado', i.isIntersecting)).observe(DOM.selectSimulador);
 }
 
-/** Desenha o cenário em um múltiplo inteiro da arte que cubra os pixels reais da área. */
+/** Desenha o cenário no menor múltiplo inteiro da arte que cobre a área, encostado embaixo e no centro. */
 function desenharCeu(ceu) {
   if (!ceu.imagem) return;
-  const { clientWidth: w, clientHeight: h } = ceu.alvo;
-  const escala = Math.min(8, Math.max(2, Math.ceil(Math.max(w / ARTE.largura, h / ARTE.altura) * (window.devicePixelRatio || 1))));
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(ceu.alvo.clientWidth * dpr), h = Math.round(ceu.alvo.clientHeight * dpr); // em pixels da tela
+  const escala = Math.min(16, Math.max(1, Math.ceil(Math.max(w / ARTE.largura, h / ARTE.altura))));
+  Object.assign(ceu.tela.style, {
+    width: `${(ARTE.largura * escala) / dpr}px`, height: `${(ARTE.altura * escala) / dpr}px`,
+    left: `${Math.round((w - ARTE.largura * escala) / 2) / dpr}px`, top: `${(h - ARTE.altura * escala) / dpr}px`
+  });
   if (ceu.desenhado === `${ceu.pedido} ${escala}`) return;
   ceu.desenhado = `${ceu.pedido} ${escala}`;
   ceu.tela.width = ARTE.largura * escala;
@@ -2355,7 +1845,6 @@ function gerenciarRaios(ativo) {
   const disparar = () => {
     if (document.hidden) return;
     ceus.forEach(({ raio }) => { raio.classList.remove('flash'); void raio.offsetWidth; raio.classList.add('flash'); });
-    setTimeout(() => AudioFX.trovao(), 180);
   };
   disparar();
   Estado.temporizadorRaio = setInterval(disparar, 7000 + Math.random() * 6000);
@@ -2363,10 +1852,10 @@ function gerenciarRaios(ativo) {
 
 function renderizarHoras() {
   const horas = (Estado.dadosClima.horario || []).slice(0, 16);
-  DOM.listaHoras.replaceChildren(...horas.map((h) => {
-    const tempo = WeatherInterpreter.interpretar(h.codigoClima, h.isDay, { precipitacaoMm: /^(5|6|8)/.test(String(h.codigoClima)) ? 1 : 0 });
+  DOM.listaHoras.replaceChildren(...horas.map((h, i) => {
+    const tempo = WeatherInterpreter.interpretar(h.codigoClima, h.isDay, { precipitacaoMm: h.precipitacaoMm });
     return criar('li', {},
-      criar('span', {}, h.hora),
+      criar('span', {}, i ? h.hora : 'Agora'),
       criar('img', { src: `img/icones/${tempo.icone}.svg`, alt: tempo.nome, width: 32, height: 32, loading: 'lazy' }),
       criar('b', {}, Resumo.graus(h.temperatura)));
   }));
@@ -2385,8 +1874,7 @@ function montarCartoes() {
     c.raiz = criar('li', { className: 'cartao' }, c.img, criar('div', { className: 'cartao-texto' }, c.titulo, c.valor, c.nota, c.extra));
     if (i < 5) {
       c.botao = criar('button', { type: 'button' });
-      c.botao.addEventListener('mouseenter', () => AudioFX.bip());
-      c.botao.addEventListener('click', () => { AudioFX.clique(); abrirModalDetalhes(i); });
+      c.botao.addEventListener('click', () => abrirModalDetalhes(i));
       c.raiz.append(c.botao);
     }
     cartoes.push(c);
@@ -2401,20 +1889,20 @@ function renderizarCartoes(hoje) {
     const dia = diario[i];
     if (!dia) { itens.push(null); continue; }
     const tempo = WeatherInterpreter.interpretar(dia.codigoClima, 1, { precipitacaoMm: dia.precipitacaoMm });
-    const chance = chanceDeChuva(dia);
+    const chance = Resumo.medida(dia.probabilidadeChuva, '%');
     itens.push({
       objeto: `tempo-${tempo.icone}`, titulo: Resumo.nomeDoDia(dia.data, i), grande: Resumo.graus(dia.tempMax),
       valor: [Resumo.graus(dia.tempMax), ' ', criar('small', {}, Resumo.graus(dia.tempMin))],
-      nota: tempo.nome, extra: `${chance}% de chuva`,
-      rotulo: `${Resumo.nomeDoDia(dia.data, i)}: ${tempo.nome}, máxima ${Resumo.graus(dia.tempMax)}, mínima ${Resumo.graus(dia.tempMin)}, ${chance}% de chance de chuva. Ver detalhes`
+      nota: tempo.nome, extra: `${chance} de chuva`,
+      rotulo: `${Resumo.nomeDoDia(dia.data, i)}: ${tempo.nome}, máxima ${Resumo.graus(dia.tempMax)}, mínima ${Resumo.graus(dia.tempMin)}, ${chance} de chance de chuva. Ver detalhes`
     });
   }
   itens.push(
-    { objeto: 'umidade', titulo: 'Umidade', valor: [`${atual.umidade}%`], grande: `${atual.umidade}%`, nota: 'No ar, agora' },
-    { objeto: 'vento', titulo: 'Vento', valor: [`${atual.ventoKmH} km/h`], grande: `${atual.ventoKmH}`, nota: 'Agora' },
-    { objeto: 'chuva', titulo: 'Chuva', valor: [Resumo.milimetros(atual.precipitacaoMm)], grande: Resumo.milimetros(atual.precipitacaoMm).replace(' mm', ''), nota: hoje ? `${hoje.chanceDeChuva}% de chance hoje` : '' },
-    { objeto: 'uv', titulo: 'Índice UV', valor: [`${uvIndice ?? '--'}`], grande: `${uvIndice ?? ''}`, nota: `${Resumo.nivelUv(uvIndice)}, máximo do dia` },
-    { objeto: 'pressao', titulo: 'Pressão', valor: [`${atual.pressaoHpa} hPa`], grande: `${atual.pressaoHpa}`, nota: 'Ao nível do mar' },
+    { objeto: 'umidade', titulo: 'Umidade', valor: [Resumo.medida(atual.umidade, '%')], grande: Resumo.medida(atual.umidade, '%'), nota: 'No ar, agora' },
+    { objeto: 'vento', titulo: 'Vento', valor: [Resumo.medida(atual.ventoKmH, ' km/h')], grande: Resumo.medida(atual.ventoKmH, ''), nota: 'Agora' },
+    { objeto: 'chuva', titulo: 'Chuva', valor: [Resumo.milimetros(hoje?.precipitacaoMm)], grande: Resumo.milimetros(hoje?.precipitacaoMm).replace(' mm', ''), nota: 'Total de hoje', extra: hoje ? `${Resumo.medida(hoje.chanceDeChuva, '%')} de chance` : '' },
+    { objeto: 'uv', titulo: 'Índice UV', valor: [`${uvIndice ?? '--'}`], grande: `${uvIndice ?? ''}`, nota: [Resumo.nivelUv(uvIndice), 'máximo do dia'].filter(Boolean).join(', ') },
+    { objeto: 'pressao', titulo: 'Pressão', valor: [Resumo.medida(atual.pressaoHpa, ' hPa')], grande: Resumo.medida(atual.pressaoHpa, ''), nota: 'Ao nível do mar' },
     { objeto: 'nascer', titulo: 'Nascer do sol', valor: [nascerDoSol || '--:--'], grande: nascerDoSol || '', nota: 'Hora local' },
     { objeto: 'por', titulo: 'Pôr do sol', valor: [porDoSol || '--:--'], grande: porDoSol || '', nota: 'Hora local' }
   );
@@ -2456,7 +1944,6 @@ function voltarAoTempoReal() {
 
 function simularClima(tipo) {
   if (!SIMULACOES[tipo] || !Estado.dadosClima) return voltarAoTempoReal();
-  AudioFX.clique();
   const [codigoClima, isDay, temperatura, precipitacaoMm] = SIMULACOES[tipo];
   Estado.pedido++; // descarta uma consulta que ainda esteja a caminho
   Estado.modoSimulacao = tipo;
@@ -2481,7 +1968,6 @@ function simularClima(tipo) {
 function abrirModalDetalhes(posicao = 0) {
   const dados = Estado.dadosClima;
   if (!dados || DOM.modalDetalhes.open) return;
-  AudioFX.start();
 
   const lugar = Resumo.lugar(Estado.cidadeAtual);
   const dia = dados.diario?.[posicao];
@@ -2490,14 +1976,14 @@ function abrirModalDetalhes(posicao = 0) {
     const { atual } = dados;
     DOM.modalDetalhesTitulo.textContent = lugar;
     DOM.detalhesTexto.textContent = `Agora: ${Resumo.graus(atual.temperatura)}, ${interpretarAtual().nome.toLowerCase()}. ${Estado.modoSimulacao ? 'Clima simulado.' : `Atualizado às ${Estado.atualizadoEm}.`}`;
-    numeros = [['Sensação', Resumo.graus(atual.sensacao)], ['Umidade', `${atual.umidade}%`], ['Vento', `${atual.ventoKmH} km/h`], ['Chuva', Resumo.milimetros(atual.precipitacaoMm)],
-      ['Pressão', `${atual.pressaoHpa} hPa`], ['Índice UV', `${dados.uvIndice} de 11`], ['Nascer do sol', dados.nascerDoSol], ['Pôr do sol', dados.porDoSol]];
+    numeros = [['Sensação', Resumo.graus(atual.sensacao)], ['Umidade', Resumo.medida(atual.umidade, '%')], ['Vento', Resumo.medida(atual.ventoKmH, ' km/h')], ['Chuva hoje', Resumo.milimetros(dia?.precipitacaoMm)],
+      ['Pressão', Resumo.medida(atual.pressaoHpa, ' hPa')], ['UV máximo', Resumo.medida(dados.uvIndice, '')], ['Nascer do sol', dados.nascerDoSol || '--:--'], ['Pôr do sol', dados.porDoSol || '--:--']];
   } else {
     const tempo = WeatherInterpreter.interpretar(dia.codigoClima, 1, { precipitacaoMm: dia.precipitacaoMm });
     DOM.modalDetalhesTitulo.textContent = Resumo.nomeDoDia(dia.data, posicao);
     DOM.detalhesTexto.textContent = `${lugar}: ${tempo.nome.toLowerCase()}.`;
-    numeros = [['Máxima', Resumo.graus(dia.tempMax)], ['Mínima', Resumo.graus(dia.tempMin)], ['Chance de chuva', `${chanceDeChuva(dia)}%`]];
-    if (dia.precipitacaoMm !== undefined) numeros.push(['Volume de chuva', Resumo.milimetros(dia.precipitacaoMm)]);
+    numeros = [['Máxima', Resumo.graus(dia.tempMax)], ['Mínima', Resumo.graus(dia.tempMin)], ['Chance de chuva', Resumo.medida(dia.probabilidadeChuva, '%')]];
+    if (Number.isFinite(dia.precipitacaoMm)) numeros.push(['Volume de chuva', Resumo.milimetros(dia.precipitacaoMm)]);
   }
   DOM.detalhesNumeros.replaceChildren(...numeros.map(([n, v]) => criar('div', {}, criar('dt', {}, n), criar('dd', {}, v))));
   DOM.blocoHoras.hidden = posicao !== 0 || !dados.horario?.length;
@@ -2564,7 +2050,6 @@ function mostrarLista(nome) {
   let itens;
   if (nome === 'salvos') {
     itens = Storage.obterFavoritos().map((c) => itemDeLugar(c, () => escolherSalva(c), () => {
-      AudioFX.clique();
       Storage.removerFavorito(c.nome, c.pais);
       mostrarLista('salvos');
       DOM.abas.find((a) => a.dataset.lista === 'salvos').focus();
@@ -2584,7 +2069,6 @@ function mostrarLista(nome) {
 }
 
 async function escolherSalva(cidade) {
-  AudioFX.clique();
   fecharDialogo(DOM.painelCidade);
   window.scrollTo({ top: 0 });
   await carregarClima(cidade);
@@ -2663,21 +2147,17 @@ function navegarNaBusca(e) {
    EVENTOS
    ========================================================================== */
 function vincularEventos() {
-  // Boot sonoro no primeiro clique da visita
-  document.body.addEventListener('click', () => AudioFX.boot(), { once: true });
-
-  DOM.btnToggleSom.addEventListener('click', alternarSom);
   DOM.btnGps.addEventListener('click', definirLocalizacaoViaGps);
   DOM.btnGpsBusca.addEventListener('click', definirLocalizacaoViaGps);
-  DOM.btnTrocarLocal.addEventListener('click', () => { AudioFX.clique(); abrirPainelCidade('sugestoes'); });
+  DOM.btnTrocarLocal.addEventListener('click', () => abrirPainelCidade('sugestoes'));
 
   const LISTAS = { buscar: 'sugestoes', salvos: 'salvos', historico: 'historico' };
-  document.querySelectorAll('[data-aba]').forEach((b) => b.addEventListener('click', () => { AudioFX.clique(); abrirPainelCidade(LISTAS[b.dataset.aba]); }));
-  document.querySelector('[data-inicio]').addEventListener('click', () => { AudioFX.clique(); window.scrollTo({ top: 0 }); });
+  document.querySelectorAll('[data-aba]').forEach((b) => b.addEventListener('click', () => abrirPainelCidade(LISTAS[b.dataset.aba])));
+  document.querySelector('[data-inicio]').addEventListener('click', () => window.scrollTo({ top: 0 }));
 
   // Abas do painel, também com as setas do teclado
   DOM.abas.forEach((aba, i) => {
-    aba.addEventListener('click', () => { AudioFX.clique(); mostrarLista(aba.dataset.lista); });
+    aba.addEventListener('click', () => mostrarLista(aba.dataset.lista));
     aba.addEventListener('keydown', (e) => {
       const passo = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
       if (!passo) return;
@@ -2688,7 +2168,6 @@ function vincularEventos() {
     });
   });
   DOM.btnLimparHistorico.addEventListener('click', () => {
-    AudioFX.clique();
     Storage.limparHistorico();
     mostrarLista('historico');
     DOM.abas.find((a) => a.dataset.lista === 'historico').focus();
@@ -2701,19 +2180,15 @@ function vincularEventos() {
   DOM.btnFavoritar.addEventListener('click', () => {
     if (!Estado.cidadeAtual) return;
     const { favoritado } = Storage.alternarFavorito(Estado.cidadeAtual);
-    if (favoritado) AudioFX.moeda();
-    else AudioFX.clique();
     exibirToast(favoritado ? `${Estado.cidadeAtual.nome} foi para os salvos` : `${Estado.cidadeAtual.nome} saiu dos salvos`);
     renderizarDadosClima();
   });
 
   DOM.btnAtualizarTempo.addEventListener('click', async () => {
-    AudioFX.clique();
     if (Estado.cidadeAtual && (await carregarClima(Estado.cidadeAtual))) exibirToast(`Atualizado às ${Estado.atualizadoEm}`);
   });
 
   DOM.btnCompartilhar.addEventListener('click', async () => {
-    AudioFX.clique();
     try {
       await navigator.clipboard.writeText(window.location.href);
       exibirToast('Link copiado');
@@ -2724,18 +2199,17 @@ function vincularEventos() {
 
   // Simulador e detalhes
   DOM.selectSimulador.addEventListener('change', (e) => simularClima(e.target.value));
-  DOM.btnTempoReal.addEventListener('click', () => { AudioFX.clique(); voltarAoTempoReal(); });
+  DOM.btnTempoReal.addEventListener('click', () => voltarAoTempoReal());
   DOM.btnSelect.addEventListener('click', () => {
-    AudioFX.clique();
     window.scrollTo({ top: DOM.cena.offsetTop + window.innerHeight * 0.75 });
     DOM.selectSimulador.focus({ preventScroll: true });
   });
   DOM.btnPressStart.addEventListener('click', () => abrirModalDetalhes());
   DOM.btnCenaDetalhes.addEventListener('click', () => abrirModalDetalhes());
 
-  // Painéis: botão Fechar, clique fora e som ao sair
+  // Painéis: botão Fechar e clique fora
   [DOM.painelCidade, DOM.modalDetalhes].forEach((d) => {
-    d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-fechar]')) { AudioFX.clique(); d.close(); } });
+    d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-fechar]')) d.close(); });
   });
 
   // Enter sem nada em foco abre os detalhes, como o START do console
@@ -2751,10 +2225,10 @@ function vincularEventos() {
    AVISO RÁPIDO
    ========================================================================== */
 let timerToast = null;
-function exibirToast(mensagem) {
+function exibirToast(mensagem, duracao = 2600) {
   DOM.toastTexto.textContent = mensagem;
   DOM.toastNotificacao.classList.add('visivel');
   clearTimeout(timerToast);
-  timerToast = setTimeout(() => DOM.toastNotificacao.classList.remove('visivel'), 2600);
+  timerToast = setTimeout(() => DOM.toastNotificacao.classList.remove('visivel'), duracao);
 }
 })();

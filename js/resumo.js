@@ -31,6 +31,11 @@ export const Resumo = {
     return Number.isFinite(valor) ? `${Math.round(valor)}°` : '--°';
   },
 
+  /** Número com unidade; "--" quando a fonte não mandou a medição. */
+  medida(valor, unidade) {
+    return `${Number.isFinite(valor) ? valor : '--'}${unidade}`;
+  },
+
   milimetros(valor) {
     return `${(Number(valor) || 0).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mm`;
   },
@@ -63,11 +68,12 @@ export const Resumo = {
     const ceu = FRASES[condicao] || (condicao || '').toLowerCase();
     const linhas = [
       `${cidade} está com ${this.graus(temperatura)},`,
-      Math.round(sensacao) === Math.round(temperatura) ? `com ${ceu}.` : `sensação de ${this.graus(sensacao)} e ${ceu}.`
+      !Number.isFinite(sensacao) || Math.round(sensacao) === Math.round(temperatura) ? `com ${ceu}.` : `sensação de ${this.graus(sensacao)} e ${ceu}.`
     ];
     if (hoje) {
-      linhas.push(`Hoje fica entre ${this.graus(hoje.tempMin)} e ${this.graus(hoje.tempMax)},`);
-      linhas.push(hoje.chanceDeChuva > 0 ? `com ${hoje.chanceDeChuva}% de chance de chuva.` : 'sem previsão de chuva.');
+      const temChance = Number.isFinite(hoje.chanceDeChuva);
+      linhas.push(`Hoje fica entre ${this.graus(hoje.tempMin)} e ${this.graus(hoje.tempMax)}${temChance ? ',' : '.'}`);
+      if (temChance) linhas.push(hoje.chanceDeChuva > 0 ? `com ${hoje.chanceDeChuva}% de chance de chuva.` : 'sem previsão de chuva.');
     }
     return linhas;
   },

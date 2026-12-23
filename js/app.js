@@ -1,12 +1,11 @@
 /**
  * 8B Wheater — Controlador da página
  * -----------------------------------
- * Coordena localização, busca, dados do clima, simulador, sons e painéis.
+ * Coordena localização, busca, dados do clima, simulador e painéis.
  * O visual líquido fica em tinta.js e os textos em resumo.js.
  */
 
 import { Storage } from './storage.js';
-import { AudioFX } from './audio.js';
 import { WeatherAPI } from './api.js';
 import { WeatherInterpreter } from './weather.js';
 import { Resumo } from './resumo.js';
@@ -16,7 +15,6 @@ const Estado = {
   cidadeAtual: null,
   dadosClima: null,
   dadosReais: null, // cópia da última leitura enquanto o simulador está ligado
-  config: Storage.obterConfiguracoes(),
   temporizadorRaio: null,
   modoSimulacao: null,
   pedido: 0,
@@ -26,7 +24,7 @@ const Estado = {
 
 const $ = (id) => document.getElementById(id);
 const DOM = {
-  btnGps: $('btnGps'), btnToggleSom: $('btnToggleSom'),
+  btnGps: $('btnGps'),
   tituloLeitor: $('tituloLeitor'), hudValorTemp: $('hudValorTemp'), hudNomeCondicao: $('hudNomeCondicao'), hudNomeCidade: $('hudNomeCidade'),
   hudSensacaoTermica: $('hudSensacaoTermica'), hudUmidade: $('hudUmidade'), hudVento: $('hudVento'), hudPrecipitacao: $('hudPrecipitacao'),
   btnFavoritar: $('btnFavoritar'), avisoDados: $('avisoDados'), btnAtualizarTempo: $('btnAtualizarTempo'), btnCompartilhar: $('btnCompartilhar'),
@@ -45,14 +43,14 @@ const DOM = {
 
 // Capitais sugeridas em um clique
 const SUGESTOES = [
-  { nome: 'São Paulo', estado: 'SP', id: 244, ibge: '3550308', lat: -23.5475, lon: -46.6361 },
-  { nome: 'Rio de Janeiro', estado: 'RJ', id: 241, ibge: '3304557', lat: -22.9068, lon: -43.1729 },
-  { nome: 'Brasília', estado: 'DF', id: 61, ibge: '5300108', lat: -15.7939, lon: -47.8828 },
-  { nome: 'Salvador', estado: 'BA', id: 243, ibge: '2927408', lat: -12.9714, lon: -38.5014 },
-  { nome: 'Belo Horizonte', estado: 'MG', id: 222, ibge: '3106200', lat: -19.9208, lon: -43.9378 },
-  { nome: 'Curitiba', estado: 'PR', id: 227, ibge: '4106902', lat: -25.4297, lon: -49.2711 },
-  { nome: 'Porto Alegre', estado: 'RS', id: 237, ibge: '4314902', lat: -30.0331, lon: -51.23 },
-  { nome: 'Recife', estado: 'PE', id: 239, ibge: '2611606', lat: -8.0476, lon: -34.877 }
+  { nome: 'São Paulo', estado: 'SP', lat: -23.5475, lon: -46.6361 },
+  { nome: 'Rio de Janeiro', estado: 'RJ', lat: -22.9068, lon: -43.1729 },
+  { nome: 'Brasília', estado: 'DF', lat: -15.7939, lon: -47.8828 },
+  { nome: 'Salvador', estado: 'BA', lat: -12.9714, lon: -38.5014 },
+  { nome: 'Belo Horizonte', estado: 'MG', lat: -19.9208, lon: -43.9378 },
+  { nome: 'Curitiba', estado: 'PR', lat: -25.4297, lon: -49.2711 },
+  { nome: 'Porto Alegre', estado: 'RS', lat: -30.0331, lon: -51.23 },
+  { nome: 'Recife', estado: 'PE', lat: -8.0476, lon: -34.877 }
 ].map((c) => ({ ...c, pais: 'Brasil' }));
 
 let tinta = null;
@@ -74,20 +72,26 @@ function criar(tag, props = {}, ...filhos) {
 document.addEventListener('DOMContentLoaded', async () => {
   montarCeus();
   montarCartoes();
-  AudioFX.definirAtivo(Estado.config.somAtivo);
-  atualizarBotaoSom();
   vincularEventos();
   tinta = iniciarTinta();
   iniciarAutoAtualizacao();
 
-  if (Storage.temLocalizacaoDefinida()) {
-    await carregarClima(Storage.obterLocalizacaoUsuario());
+  // A cidade adivinhada pela conexão é procurada de novo a cada visita, até a pessoa escolher uma
+  const salva = Storage.temLocalizacaoDefinida() ? Storage.obterLocalizacaoUsuario() : null;
+  if (salva && salva.fonte !== 'ip') {
+    await carregarClima(salva);
+    if (salva.fonte === 'gps') acompanharGps();
     return;
   }
-  const localDetectado = await WeatherAPI.detectarLocalizacaoPorIp();
+  const localDetectado = (await WeatherAPI.detectarLocalizacaoPorIp()) || salva;
   if (localDetectado) {
     Storage.salvarLocalizacaoUsuario(localDetectado);
     await carregarClima(localDetectado);
+    // A conexão costuma apontar a cidade vizinha: pede ao navegador o lugar exato, como fazem o Windows e o celular
+    depoisDaAbertura(async () => {
+      exibirToast('Local aproximado. Permita a localização ou busque sua cidade', 6000);
+      await acompanharGps(true);
+    });
   } else {
     await carregarClima({ ...SUGESTOES[0] });
     depoisDaAbertura(() => abrirPainelCidade('sugestoes', true));
@@ -100,42 +104,49 @@ function depoisDaAbertura(acao) {
   else document.addEventListener('abertura:fim', acao, { once: true });
 }
 
-let timerAutoAtualizacao = null;
+/* A fonte publica uma leitura nova a cada 15 minutos. A página confere a cada 5, e também
+   assim que a aba volta a aparecer ou a internet volta. A simulação nunca é sobrescrita. */
+const INTERVALO_ATUALIZACAO = 5 * 60000;
 function iniciarAutoAtualizacao() {
-  clearInterval(timerAutoAtualizacao);
-  // Consulta o clima de novo a cada minuto; a simulação manual não é sobrescrita
-  timerAutoAtualizacao = setInterval(() => {
-    if (!Estado.modoSimulacao && Estado.cidadeAtual && !document.hidden) carregarClima(Estado.cidadeAtual, true);
-  }, 60000);
+  const atualizar = (idadeMinima) => {
+    if (Estado.modoSimulacao || !Estado.cidadeAtual || document.hidden) return;
+    if (Date.now() - (Estado.dadosClima?.lidoEm ?? 0) >= idadeMinima) carregarClima(Estado.cidadeAtual, true);
+  };
+  setInterval(() => atualizar(INTERVALO_ATUALIZACAO), 60000); // se uma consulta falhar, tenta de novo no minuto seguinte
+  document.addEventListener('visibilitychange', () => atualizar(60000));
+  window.addEventListener('online', () => atualizar(0));
 }
 
-/* ==========================================================================
-   SOM
-   ========================================================================== */
-function alternarSom() {
-  Estado.config.somAtivo = !Estado.config.somAtivo;
-  AudioFX.definirAtivo(Estado.config.somAtivo);
-  Storage.salvarConfiguracoes({ somAtivo: Estado.config.somAtivo });
-  atualizarBotaoSom();
-  if (Estado.config.somAtivo) AudioFX.bip();
-  exibirToast(Estado.config.somAtivo ? 'Sons ligados' : 'Sons desligados');
-}
-
-function atualizarBotaoSom() {
-  DOM.btnToggleSom.querySelector('.so-largo').textContent = Estado.config.somAtivo ? '\u00a0ligado' : '\u00a0desligado';
-  DOM.btnToggleSom.setAttribute('aria-pressed', String(Estado.config.somAtivo));
+/**
+ * Quem usa o GPS vê o tempo de onde está: se mudou de lugar desde a última visita, a cidade muda junto.
+ * Com `pedir`, o navegador pode perguntar pela permissão; sem ele, só age se ela já foi dada.
+ */
+async function acompanharGps(pedir = false) {
+  try {
+    const permissao = await navigator.permissions.query({ name: 'geolocation' });
+    if (permissao.state === 'denied' || (!pedir && permissao.state !== 'granted')) return;
+    const antes = Estado.cidadeAtual;
+    const { lat, lon } = await WeatherAPI.obterGeolocalizacaoAtual();
+    const km = 111 * Math.hypot(lat - antes.lat, (lon - antes.lon) * Math.cos((lat * Math.PI) / 180));
+    if (km < 3 && antes.fonte === 'gps') return;
+    const cidade = { ...(await WeatherAPI.obterNomePorCoordenadas(lat, lon)), fonte: 'gps' };
+    if (Estado.cidadeAtual !== antes) return; // outra cidade foi escolhida enquanto isso
+    Storage.salvarLocalizacaoUsuario(cidade);
+    if (await carregarClima(cidade)) exibirToast(`Mostrando ${cidade.nome}`);
+  } catch (e) {
+    console.warn('Não deu para conferir a posição:', e?.message || e);
+  }
 }
 
 /* ==========================================================================
    CARREGAMENTO DO CLIMA
    ========================================================================== */
 async function definirLocalizacaoViaGps() {
-  AudioFX.clique();
   const avisar = (texto) => (DOM.painelCidade.open ? (DOM.estadoBusca.textContent = texto) : exibirToast(texto));
   avisar('Procurando sua localização...');
   try {
     const coords = await WeatherAPI.obterGeolocalizacaoAtual();
-    const cidade = await WeatherAPI.obterNomePorCoordenadas(coords.lat, coords.lon);
+    const cidade = { ...(await WeatherAPI.obterNomePorCoordenadas(coords.lat, coords.lon)), fonte: 'gps' };
     Storage.salvarLocalizacaoUsuario(cidade);
     fecharDialogo(DOM.painelCidade);
     if (await carregarClima(cidade)) exibirToast(`Mostrando ${cidade.nome}`);
@@ -147,7 +158,6 @@ async function definirLocalizacaoViaGps() {
 }
 
 async function selecionarCidade(cidade, salvarComoPadrao = false) {
-  AudioFX.clique();
   if (salvarComoPadrao) Storage.salvarLocalizacaoUsuario(cidade);
   else Storage.adicionarHistorico(cidade);
   fecharDialogo(DOM.painelCidade);
@@ -160,7 +170,8 @@ async function carregarClima(cidade, silencioso = false) {
   if (!cidade || (!cidade.nome && cidade.lat === undefined)) return false;
 
   const pedido = ++Estado.pedido;
-  const mesmaCidade = Estado.cidadeAtual && Resumo.lugar(Estado.cidadeAtual) === Resumo.lugar(cidade);
+  const antes = Estado.cidadeAtual;
+  const mesmaCidade = antes && Resumo.lugar(antes) === Resumo.lugar(cidade) && antes.lat === cidade.lat && antes.lon === cidade.lon;
   const anterior = Estado.dadosClima;
   Estado.cidadeAtual = cidade;
 
@@ -182,13 +193,12 @@ async function carregarClima(cidade, silencioso = false) {
   if (pedido !== Estado.pedido) return false; // outra cidade foi escolhida enquanto isso
   document.body.removeAttribute('aria-busy');
 
-  // Sem conexão: mantém a última leitura real da mesma cidade em vez de trocar por números de exemplo
-  const semDados = !dados || dados.origem === 'exemplo';
-  if (semDados && mesmaCidade && anterior && anterior.origem !== 'exemplo' && !Estado.modoSimulacao) {
-    mostrarAviso(`Sem conexão. Estes são os dados das ${Estado.atualizadoEm}.`);
-    return false;
-  }
+  // Sem resposta: fica a última leitura real do mesmo lugar, com a hora dela. Nunca números inventados.
+  const chegou = Boolean(dados);
+  if (chegou) Storage.salvarLeitura(cidade, dados);
+  else dados = (mesmaCidade && !Estado.modoSimulacao && anterior) || Storage.obterLeitura(cidade);
   if (!dados) {
+    if (!mesmaCidade) limparLeitura();
     mostrarAviso('Não foi possível carregar o tempo. Confira a conexão e toque em Atualizar.');
     return false;
   }
@@ -196,18 +206,37 @@ async function carregarClima(cidade, silencioso = false) {
   Estado.dadosClima = dados;
   Estado.dadosReais = null;
   Estado.modoSimulacao = null;
-  Estado.atualizadoEm = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  mostrarAviso(
-    dados.origem === 'exemplo' ? 'Sem conexão. Estes números são só um exemplo, não o tempo real.'
-      : dados.origem === 'estimativa' ? 'A fonte principal não respondeu. Parte dos números é estimativa.' : ''
-  );
+  Estado.atualizadoEm = new Date(dados.lidoEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  mostrarAviso(chegou ? '' : `Sem resposta da fonte do tempo. Estes são os dados das ${Estado.atualizadoEm}.`);
   renderizarDadosClima(!silencioso);
+  if (!chegou) return false;
 
-  if (!silencioso) AudioFX.bip();
-  else if (anterior && (anterior.atual.codigoClima !== dados.atual.codigoClima || anterior.atual.temperatura !== dados.atual.temperatura)) {
+  if (silencioso && anterior && (anterior.atual.codigoClima !== dados.atual.codigoClima || anterior.atual.temperatura !== dados.atual.temperatura)) {
     exibirToast(`O tempo mudou: ${Resumo.graus(dados.atual.temperatura)}, ${interpretarAtual().nome.toLowerCase()}`);
   }
-  return !semDados;
+  return true;
+}
+
+/** Tira da tela os números da cidade anterior quando a nova não carregou. */
+function limparLeitura() {
+  Estado.dadosClima = null;
+  Estado.dadosReais = null;
+  Estado.modoSimulacao = null;
+  DOM.avisoSimulacao.hidden = true;
+  [DOM.hudValorTemp, DOM.telaTemp].forEach((el) => { el.textContent = '--°'; });
+  DOM.hudSensacaoTermica.textContent = 'Sensação de --°';
+  DOM.hudUmidade.textContent = '--%';
+  DOM.hudVento.textContent = '-- km/h';
+  DOM.hudPrecipitacao.textContent = '-- mm';
+  DOM.tituloLeitor.textContent = `${Resumo.lugar(Estado.cidadeAtual)}: sem dados do tempo`;
+  document.title = `${Estado.cidadeAtual.nome} | 8B Wheater`;
+  escreverCondicao('sem dados', false);
+  DOM.cenaLugar.textContent = Estado.cidadeAtual.nome;
+  DOM.cenaDescricao.textContent = 'Sem dados do tempo.';
+  DOM.listaHoras.hidden = true;
+  DOM.frasesResumo.replaceChildren();
+  cartoes.forEach((c) => { c.raiz.hidden = true; });
+  tinta?.atualizar();
 }
 
 function mostrarAviso(texto) {
@@ -219,19 +248,13 @@ function mostrarAviso(texto) {
    RENDERIZAÇÃO
    ========================================================================== */
 function interpretarAtual() {
-  const { atual, porDoSol, nascerDoSol, desvioUtc } = Estado.dadosClima;
+  const { atual, porDoSol, desvioUtc } = Estado.dadosClima;
   return WeatherInterpreter.interpretar(atual.codigoClima, atual.isDay, {
     porDoSol: Estado.modoSimulacao ? null : porDoSol,
-    nascerDoSol: Estado.modoSimulacao ? null : nascerDoSol,
     precipitacaoMm: atual.precipitacaoMm,
     horaAtual: Resumo.horaNaCidade(desvioUtc),
-    forcarEntardecer: (Estado.modoSimulacao || '').startsWith('entardecer') || atual.codigoClima === 800,
-    forcarDiaNoite: Boolean(Estado.modoSimulacao)
+    forcarEntardecer: (Estado.modoSimulacao || '').startsWith('entardecer') || atual.codigoClima === 800
   });
-}
-
-function chanceDeChuva(dia) {
-  return dia.probabilidadeChuva ?? WeatherInterpreter.obterProbabilidadeChuva(dia.codigoClima, dia.precipitacaoMm);
 }
 
 function renderizarDadosClima(comRisco = false) {
@@ -240,17 +263,17 @@ function renderizarDadosClima(comRisco = false) {
   const interp = interpretarAtual();
   const lugar = Resumo.lugar(Estado.cidadeAtual);
   const graus = Resumo.graus(atual.temperatura);
-  const hoje = diario?.[0] ? { ...diario[0], chanceDeChuva: chanceDeChuva(diario[0]) } : null;
+  const hoje = diario?.[0] ? { ...diario[0], chanceDeChuva: diario[0].probabilidadeChuva } : null;
 
   // Topo
   DOM.hudValorTemp.textContent = graus;
   DOM.telaTemp.textContent = graus;
   DOM.hudNomeCidade.textContent = lugar;
-  DOM.hudSensacaoTermica.textContent = `Sensação de ${Resumo.graus(atual.sensacao)}`;
+  DOM.hudSensacaoTermica.textContent = `Sensação de ${Resumo.graus(atual.sensacao)}${Estado.modoSimulacao ? '' : `, atualizado às ${Estado.atualizadoEm}`}`;
   DOM.tituloLeitor.textContent = `${lugar}: ${graus}, ${interp.nome.toLowerCase()}`;
-  DOM.hudUmidade.textContent = `${atual.umidade}%`;
-  DOM.hudVento.textContent = `${atual.ventoKmH} km/h`;
-  DOM.hudPrecipitacao.textContent = atual.precipitacaoMm > 0 || !hoje?.chanceDeChuva ? Resumo.milimetros(atual.precipitacaoMm) : `${hoje.chanceDeChuva}% de chance`;
+  DOM.hudUmidade.textContent = Resumo.medida(atual.umidade, '%');
+  DOM.hudVento.textContent = Resumo.medida(atual.ventoKmH, ' km/h');
+  DOM.hudPrecipitacao.textContent = hoje?.precipitacaoMm > 0 || !hoje?.chanceDeChuva ? Resumo.milimetros(hoje?.precipitacaoMm) : `${hoje.chanceDeChuva}% de chance`;
   document.title = `${graus} em ${Estado.cidadeAtual.nome} | 8B Wheater`;
   escreverCondicao(interp.nome, comRisco);
 
@@ -288,7 +311,9 @@ function escreverCondicao(nome, comRisco) {
 
 /* ---------- céu em pixel art: o mesmo no console e na cena ----------
    Cada cenário é um vetor de 200 KB. Ele é desenhado uma vez em um canvas e a placa de
-   vídeo cuida do zoom; como <img>, o Firefox redesenhava o vetor inteiro a cada quadro. */
+   vídeo cuida do zoom; como <img>, o Firefox redesenhava o vetor inteiro a cada quadro.
+   Cada quadradinho da arte ocupa um número inteiro de pixels da tela e fica parado: em
+   posição ou tamanho quebrado as bordas mudam de cor a cada quadro e a arte parece tremer. */
 const ARTE = { largura: 320, altura: 180 };
 const ceus = [];
 function montarCeus() {
@@ -309,11 +334,16 @@ function montarCeus() {
   new IntersectionObserver(([i]) => DOM.avisoSimulacao.classList.toggle('recuado', i.isIntersecting)).observe(DOM.selectSimulador);
 }
 
-/** Desenha o cenário em um múltiplo inteiro da arte que cubra os pixels reais da área. */
+/** Desenha o cenário no menor múltiplo inteiro da arte que cobre a área, encostado embaixo e no centro. */
 function desenharCeu(ceu) {
   if (!ceu.imagem) return;
-  const { clientWidth: w, clientHeight: h } = ceu.alvo;
-  const escala = Math.min(8, Math.max(2, Math.ceil(Math.max(w / ARTE.largura, h / ARTE.altura) * (window.devicePixelRatio || 1))));
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(ceu.alvo.clientWidth * dpr), h = Math.round(ceu.alvo.clientHeight * dpr); // em pixels da tela
+  const escala = Math.min(16, Math.max(1, Math.ceil(Math.max(w / ARTE.largura, h / ARTE.altura))));
+  Object.assign(ceu.tela.style, {
+    width: `${(ARTE.largura * escala) / dpr}px`, height: `${(ARTE.altura * escala) / dpr}px`,
+    left: `${Math.round((w - ARTE.largura * escala) / 2) / dpr}px`, top: `${(h - ARTE.altura * escala) / dpr}px`
+  });
   if (ceu.desenhado === `${ceu.pedido} ${escala}`) return;
   ceu.desenhado = `${ceu.pedido} ${escala}`;
   ceu.tela.width = ARTE.largura * escala;
@@ -351,7 +381,6 @@ function gerenciarRaios(ativo) {
   const disparar = () => {
     if (document.hidden) return;
     ceus.forEach(({ raio }) => { raio.classList.remove('flash'); void raio.offsetWidth; raio.classList.add('flash'); });
-    setTimeout(() => AudioFX.trovao(), 180);
   };
   disparar();
   Estado.temporizadorRaio = setInterval(disparar, 7000 + Math.random() * 6000);
@@ -359,10 +388,10 @@ function gerenciarRaios(ativo) {
 
 function renderizarHoras() {
   const horas = (Estado.dadosClima.horario || []).slice(0, 16);
-  DOM.listaHoras.replaceChildren(...horas.map((h) => {
-    const tempo = WeatherInterpreter.interpretar(h.codigoClima, h.isDay, { precipitacaoMm: /^(5|6|8)/.test(String(h.codigoClima)) ? 1 : 0 });
+  DOM.listaHoras.replaceChildren(...horas.map((h, i) => {
+    const tempo = WeatherInterpreter.interpretar(h.codigoClima, h.isDay, { precipitacaoMm: h.precipitacaoMm });
     return criar('li', {},
-      criar('span', {}, h.hora),
+      criar('span', {}, i ? h.hora : 'Agora'),
       criar('img', { src: `img/icones/${tempo.icone}.svg`, alt: tempo.nome, width: 32, height: 32, loading: 'lazy' }),
       criar('b', {}, Resumo.graus(h.temperatura)));
   }));
@@ -381,8 +410,7 @@ function montarCartoes() {
     c.raiz = criar('li', { className: 'cartao' }, c.img, criar('div', { className: 'cartao-texto' }, c.titulo, c.valor, c.nota, c.extra));
     if (i < 5) {
       c.botao = criar('button', { type: 'button' });
-      c.botao.addEventListener('mouseenter', () => AudioFX.bip());
-      c.botao.addEventListener('click', () => { AudioFX.clique(); abrirModalDetalhes(i); });
+      c.botao.addEventListener('click', () => abrirModalDetalhes(i));
       c.raiz.append(c.botao);
     }
     cartoes.push(c);
@@ -397,20 +425,20 @@ function renderizarCartoes(hoje) {
     const dia = diario[i];
     if (!dia) { itens.push(null); continue; }
     const tempo = WeatherInterpreter.interpretar(dia.codigoClima, 1, { precipitacaoMm: dia.precipitacaoMm });
-    const chance = chanceDeChuva(dia);
+    const chance = Resumo.medida(dia.probabilidadeChuva, '%');
     itens.push({
       objeto: `tempo-${tempo.icone}`, titulo: Resumo.nomeDoDia(dia.data, i), grande: Resumo.graus(dia.tempMax),
       valor: [Resumo.graus(dia.tempMax), ' ', criar('small', {}, Resumo.graus(dia.tempMin))],
-      nota: tempo.nome, extra: `${chance}% de chuva`,
-      rotulo: `${Resumo.nomeDoDia(dia.data, i)}: ${tempo.nome}, máxima ${Resumo.graus(dia.tempMax)}, mínima ${Resumo.graus(dia.tempMin)}, ${chance}% de chance de chuva. Ver detalhes`
+      nota: tempo.nome, extra: `${chance} de chuva`,
+      rotulo: `${Resumo.nomeDoDia(dia.data, i)}: ${tempo.nome}, máxima ${Resumo.graus(dia.tempMax)}, mínima ${Resumo.graus(dia.tempMin)}, ${chance} de chance de chuva. Ver detalhes`
     });
   }
   itens.push(
-    { objeto: 'umidade', titulo: 'Umidade', valor: [`${atual.umidade}%`], grande: `${atual.umidade}%`, nota: 'No ar, agora' },
-    { objeto: 'vento', titulo: 'Vento', valor: [`${atual.ventoKmH} km/h`], grande: `${atual.ventoKmH}`, nota: 'Agora' },
-    { objeto: 'chuva', titulo: 'Chuva', valor: [Resumo.milimetros(atual.precipitacaoMm)], grande: Resumo.milimetros(atual.precipitacaoMm).replace(' mm', ''), nota: hoje ? `${hoje.chanceDeChuva}% de chance hoje` : '' },
-    { objeto: 'uv', titulo: 'Índice UV', valor: [`${uvIndice ?? '--'}`], grande: `${uvIndice ?? ''}`, nota: `${Resumo.nivelUv(uvIndice)}, máximo do dia` },
-    { objeto: 'pressao', titulo: 'Pressão', valor: [`${atual.pressaoHpa} hPa`], grande: `${atual.pressaoHpa}`, nota: 'Ao nível do mar' },
+    { objeto: 'umidade', titulo: 'Umidade', valor: [Resumo.medida(atual.umidade, '%')], grande: Resumo.medida(atual.umidade, '%'), nota: 'No ar, agora' },
+    { objeto: 'vento', titulo: 'Vento', valor: [Resumo.medida(atual.ventoKmH, ' km/h')], grande: Resumo.medida(atual.ventoKmH, ''), nota: 'Agora' },
+    { objeto: 'chuva', titulo: 'Chuva', valor: [Resumo.milimetros(hoje?.precipitacaoMm)], grande: Resumo.milimetros(hoje?.precipitacaoMm).replace(' mm', ''), nota: 'Total de hoje', extra: hoje ? `${Resumo.medida(hoje.chanceDeChuva, '%')} de chance` : '' },
+    { objeto: 'uv', titulo: 'Índice UV', valor: [`${uvIndice ?? '--'}`], grande: `${uvIndice ?? ''}`, nota: [Resumo.nivelUv(uvIndice), 'máximo do dia'].filter(Boolean).join(', ') },
+    { objeto: 'pressao', titulo: 'Pressão', valor: [Resumo.medida(atual.pressaoHpa, ' hPa')], grande: Resumo.medida(atual.pressaoHpa, ''), nota: 'Ao nível do mar' },
     { objeto: 'nascer', titulo: 'Nascer do sol', valor: [nascerDoSol || '--:--'], grande: nascerDoSol || '', nota: 'Hora local' },
     { objeto: 'por', titulo: 'Pôr do sol', valor: [porDoSol || '--:--'], grande: porDoSol || '', nota: 'Hora local' }
   );
@@ -452,7 +480,6 @@ function voltarAoTempoReal() {
 
 function simularClima(tipo) {
   if (!SIMULACOES[tipo] || !Estado.dadosClima) return voltarAoTempoReal();
-  AudioFX.clique();
   const [codigoClima, isDay, temperatura, precipitacaoMm] = SIMULACOES[tipo];
   Estado.pedido++; // descarta uma consulta que ainda esteja a caminho
   Estado.modoSimulacao = tipo;
@@ -477,7 +504,6 @@ function simularClima(tipo) {
 function abrirModalDetalhes(posicao = 0) {
   const dados = Estado.dadosClima;
   if (!dados || DOM.modalDetalhes.open) return;
-  AudioFX.start();
 
   const lugar = Resumo.lugar(Estado.cidadeAtual);
   const dia = dados.diario?.[posicao];
@@ -486,14 +512,14 @@ function abrirModalDetalhes(posicao = 0) {
     const { atual } = dados;
     DOM.modalDetalhesTitulo.textContent = lugar;
     DOM.detalhesTexto.textContent = `Agora: ${Resumo.graus(atual.temperatura)}, ${interpretarAtual().nome.toLowerCase()}. ${Estado.modoSimulacao ? 'Clima simulado.' : `Atualizado às ${Estado.atualizadoEm}.`}`;
-    numeros = [['Sensação', Resumo.graus(atual.sensacao)], ['Umidade', `${atual.umidade}%`], ['Vento', `${atual.ventoKmH} km/h`], ['Chuva', Resumo.milimetros(atual.precipitacaoMm)],
-      ['Pressão', `${atual.pressaoHpa} hPa`], ['Índice UV', `${dados.uvIndice} de 11`], ['Nascer do sol', dados.nascerDoSol], ['Pôr do sol', dados.porDoSol]];
+    numeros = [['Sensação', Resumo.graus(atual.sensacao)], ['Umidade', Resumo.medida(atual.umidade, '%')], ['Vento', Resumo.medida(atual.ventoKmH, ' km/h')], ['Chuva hoje', Resumo.milimetros(dia?.precipitacaoMm)],
+      ['Pressão', Resumo.medida(atual.pressaoHpa, ' hPa')], ['UV máximo', Resumo.medida(dados.uvIndice, '')], ['Nascer do sol', dados.nascerDoSol || '--:--'], ['Pôr do sol', dados.porDoSol || '--:--']];
   } else {
     const tempo = WeatherInterpreter.interpretar(dia.codigoClima, 1, { precipitacaoMm: dia.precipitacaoMm });
     DOM.modalDetalhesTitulo.textContent = Resumo.nomeDoDia(dia.data, posicao);
     DOM.detalhesTexto.textContent = `${lugar}: ${tempo.nome.toLowerCase()}.`;
-    numeros = [['Máxima', Resumo.graus(dia.tempMax)], ['Mínima', Resumo.graus(dia.tempMin)], ['Chance de chuva', `${chanceDeChuva(dia)}%`]];
-    if (dia.precipitacaoMm !== undefined) numeros.push(['Volume de chuva', Resumo.milimetros(dia.precipitacaoMm)]);
+    numeros = [['Máxima', Resumo.graus(dia.tempMax)], ['Mínima', Resumo.graus(dia.tempMin)], ['Chance de chuva', Resumo.medida(dia.probabilidadeChuva, '%')]];
+    if (Number.isFinite(dia.precipitacaoMm)) numeros.push(['Volume de chuva', Resumo.milimetros(dia.precipitacaoMm)]);
   }
   DOM.detalhesNumeros.replaceChildren(...numeros.map(([n, v]) => criar('div', {}, criar('dt', {}, n), criar('dd', {}, v))));
   DOM.blocoHoras.hidden = posicao !== 0 || !dados.horario?.length;
@@ -560,7 +586,6 @@ function mostrarLista(nome) {
   let itens;
   if (nome === 'salvos') {
     itens = Storage.obterFavoritos().map((c) => itemDeLugar(c, () => escolherSalva(c), () => {
-      AudioFX.clique();
       Storage.removerFavorito(c.nome, c.pais);
       mostrarLista('salvos');
       DOM.abas.find((a) => a.dataset.lista === 'salvos').focus();
@@ -580,7 +605,6 @@ function mostrarLista(nome) {
 }
 
 async function escolherSalva(cidade) {
-  AudioFX.clique();
   fecharDialogo(DOM.painelCidade);
   window.scrollTo({ top: 0 });
   await carregarClima(cidade);
@@ -659,21 +683,17 @@ function navegarNaBusca(e) {
    EVENTOS
    ========================================================================== */
 function vincularEventos() {
-  // Boot sonoro no primeiro clique da visita
-  document.body.addEventListener('click', () => AudioFX.boot(), { once: true });
-
-  DOM.btnToggleSom.addEventListener('click', alternarSom);
   DOM.btnGps.addEventListener('click', definirLocalizacaoViaGps);
   DOM.btnGpsBusca.addEventListener('click', definirLocalizacaoViaGps);
-  DOM.btnTrocarLocal.addEventListener('click', () => { AudioFX.clique(); abrirPainelCidade('sugestoes'); });
+  DOM.btnTrocarLocal.addEventListener('click', () => abrirPainelCidade('sugestoes'));
 
   const LISTAS = { buscar: 'sugestoes', salvos: 'salvos', historico: 'historico' };
-  document.querySelectorAll('[data-aba]').forEach((b) => b.addEventListener('click', () => { AudioFX.clique(); abrirPainelCidade(LISTAS[b.dataset.aba]); }));
-  document.querySelector('[data-inicio]').addEventListener('click', () => { AudioFX.clique(); window.scrollTo({ top: 0 }); });
+  document.querySelectorAll('[data-aba]').forEach((b) => b.addEventListener('click', () => abrirPainelCidade(LISTAS[b.dataset.aba])));
+  document.querySelector('[data-inicio]').addEventListener('click', () => window.scrollTo({ top: 0 }));
 
   // Abas do painel, também com as setas do teclado
   DOM.abas.forEach((aba, i) => {
-    aba.addEventListener('click', () => { AudioFX.clique(); mostrarLista(aba.dataset.lista); });
+    aba.addEventListener('click', () => mostrarLista(aba.dataset.lista));
     aba.addEventListener('keydown', (e) => {
       const passo = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
       if (!passo) return;
@@ -684,7 +704,6 @@ function vincularEventos() {
     });
   });
   DOM.btnLimparHistorico.addEventListener('click', () => {
-    AudioFX.clique();
     Storage.limparHistorico();
     mostrarLista('historico');
     DOM.abas.find((a) => a.dataset.lista === 'historico').focus();
@@ -697,19 +716,15 @@ function vincularEventos() {
   DOM.btnFavoritar.addEventListener('click', () => {
     if (!Estado.cidadeAtual) return;
     const { favoritado } = Storage.alternarFavorito(Estado.cidadeAtual);
-    if (favoritado) AudioFX.moeda();
-    else AudioFX.clique();
     exibirToast(favoritado ? `${Estado.cidadeAtual.nome} foi para os salvos` : `${Estado.cidadeAtual.nome} saiu dos salvos`);
     renderizarDadosClima();
   });
 
   DOM.btnAtualizarTempo.addEventListener('click', async () => {
-    AudioFX.clique();
     if (Estado.cidadeAtual && (await carregarClima(Estado.cidadeAtual))) exibirToast(`Atualizado às ${Estado.atualizadoEm}`);
   });
 
   DOM.btnCompartilhar.addEventListener('click', async () => {
-    AudioFX.clique();
     try {
       await navigator.clipboard.writeText(window.location.href);
       exibirToast('Link copiado');
@@ -720,18 +735,17 @@ function vincularEventos() {
 
   // Simulador e detalhes
   DOM.selectSimulador.addEventListener('change', (e) => simularClima(e.target.value));
-  DOM.btnTempoReal.addEventListener('click', () => { AudioFX.clique(); voltarAoTempoReal(); });
+  DOM.btnTempoReal.addEventListener('click', () => voltarAoTempoReal());
   DOM.btnSelect.addEventListener('click', () => {
-    AudioFX.clique();
     window.scrollTo({ top: DOM.cena.offsetTop + window.innerHeight * 0.75 });
     DOM.selectSimulador.focus({ preventScroll: true });
   });
   DOM.btnPressStart.addEventListener('click', () => abrirModalDetalhes());
   DOM.btnCenaDetalhes.addEventListener('click', () => abrirModalDetalhes());
 
-  // Painéis: botão Fechar, clique fora e som ao sair
+  // Painéis: botão Fechar e clique fora
   [DOM.painelCidade, DOM.modalDetalhes].forEach((d) => {
-    d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-fechar]')) { AudioFX.clique(); d.close(); } });
+    d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-fechar]')) d.close(); });
   });
 
   // Enter sem nada em foco abre os detalhes, como o START do console
@@ -747,9 +761,9 @@ function vincularEventos() {
    AVISO RÁPIDO
    ========================================================================== */
 let timerToast = null;
-function exibirToast(mensagem) {
+function exibirToast(mensagem, duracao = 2600) {
   DOM.toastTexto.textContent = mensagem;
   DOM.toastNotificacao.classList.add('visivel');
   clearTimeout(timerToast);
-  timerToast = setTimeout(() => DOM.toastNotificacao.classList.remove('visivel'), 2600);
+  timerToast = setTimeout(() => DOM.toastNotificacao.classList.remove('visivel'), duracao);
 }

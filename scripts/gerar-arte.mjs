@@ -1150,8 +1150,6 @@ const UI = {
   'seta-dir': ['X......', 'XXX....', 'XXXXX..', 'XXXXXXX', 'XXXXX..', 'XXX....', 'X......'],
   casa: ['.....X.....', '....XXX....', '...XXXXX...', '..XXXXXXX..', '.XXXXXXXXX.', 'XXXXXXXXXXX', '.XXXXXXXXX.', '.XXX...XXX.', '.XXX...XXX.', '.XXX...XXX.', '.XXX...XXX.'],
   relogio: ['...XXXXX...', '.XX.....XX.', '.X...X...X.', 'X....X....X', 'X....X....X', 'X....XXX..X', 'X.........X', 'X.........X', '.X.......X.', '.XX.....XX.', '...XXXXX...'],
-  som: ['....X......', '...XX....X.', 'XXXXX..X..X', 'XXXXX...X.X', 'XXXXX...X.X', 'XXXXX...X.X', 'XXXXX..X..X', '...XX....X.', '....X......'],
-  'som-off': ['....X......', '...XX......', 'XXXXX.X...X', 'XXXXX..X.X.', 'XXXXX...X..', 'XXXXX..X.X.', 'XXXXX.X...X', '...XX......', '....X......'],
   tv: ['..X.....X..', '...X...X...', '....X.X....', 'XXXXXXXXXXX', 'X.........X', 'X.XXXXXX..X', 'X.XXXXXX.XX', 'X.XXXXXX..X', 'X.........X', 'XXXXXXXXXXX'],
   uv: ['.....X.....', '..X..X..X..', '...X...X...', '....XXX....', 'XX.XXXXX.XX', '....XXX....', '...X...X...', '..X..X..X..', '.....X.....'],
   nuvem: ['...........', '....XXX....', '..XXXXXXX..', '.XXXXXXXXX.', 'XXXXXXXXXXX', 'XXXXXXXXXXX', '.XXXXXXXXX.'],

@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const JS = join(dirname(fileURLToPath(import.meta.url)), '..', 'js');
-const ORDEM = ['storage', 'weather', 'audio', 'api', 'resumo', 'tinta', 'app'];
+const ORDEM = ['storage', 'weather', 'api', 'resumo', 'tinta', 'app'];
 
 const ler = (arquivo) => readFileSync(join(JS, arquivo), 'utf8').replace(/\r\n/g, '\n');
 const partes = ORDEM.map((nome) => {

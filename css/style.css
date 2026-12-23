@@ -53,9 +53,9 @@ button { background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-h
 .barra { position: absolute; inset: 0 0 auto; z-index: 20; display: flex; align-items: center; justify-content: space-between; padding: clamp(14px, 2vw, 26px) var(--margem); }
 .nome { display: inline-flex; align-items: center; gap: 10px; min-height: 32px; color: inherit; text-decoration: none; font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
 .nome svg { width: 31px; height: 22px; }
-.globo { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; place-items: center; width: 62px; height: 44px; }
-.globo svg { width: 46px; height: 24px; transition: transform .6s var(--mola); }
-.globo:hover svg { transform: rotate(-12deg) scale(1.08); }
+.gps { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; place-items: center; width: 62px; height: 44px; }
+.gps svg { width: 46px; height: 30px; transition: transform .6s var(--mola); }
+.gps:hover svg { transform: translateY(-3px) scale(1.06); }
 .pilulas { display: flex; gap: 6px; }
 
 .cabeca { position: absolute; z-index: 1; left: var(--margem); right: var(--margem); top: 16%; }
@@ -82,7 +82,7 @@ button { background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-h
 .medidas dd { font-size: clamp(18px, 1.6vw, 26px); font-weight: 700; letter-spacing: -.03em; }
 
 /* ---------- console ---------- */
-.console { position: absolute; z-index: 4; left: 0; right: 0; margin-inline: auto; bottom: calc(8vh + 62px); aspect-ratio: 837 / 1320; height: var(--alto); opacity: 0; will-change: transform; }
+.console { position: absolute; z-index: 4; left: 0; right: 0; margin-inline: auto; bottom: calc(8vh + 62px); aspect-ratio: 837 / 1320; height: var(--alto); opacity: 0; }
 /* sombra por box-shadow: um filtro seria recalculado a cada quadro por causa da chuva na tela */
 .console::before { content: ''; position: absolute; inset: 3% 5%; border-radius: 10% / 6.4%; box-shadow: 0 26px 46px 6px rgba(0, 20, 60, .42); }
 .console-corpo { position: relative; width: 100%; height: 100%; }
@@ -99,7 +99,7 @@ button { background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-h
 .tecla:hover::before { opacity: .14; }
 .tecla:active::before { opacity: .4; }
 [data-dica]::after { content: attr(data-dica); position: absolute; left: 50%; bottom: calc(100% + 4px); transform: translate(-50%, 4px); padding: 6px 10px; border-radius: 999px; background: var(--preto); color: var(--azul); font: 600 12px/1 'Inter Tight', sans-serif; letter-spacing: 0; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .15s, transform .25s var(--mola); z-index: 2; }
-.globo[data-dica]::after { bottom: auto; top: 100%; }
+.gps[data-dica]::after { bottom: auto; top: 100%; }
 [data-dica]:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
 @media (hover: hover) { [data-dica]:hover::after { opacity: 1; transform: translate(-50%, 0); } }
 
@@ -108,7 +108,8 @@ button { background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-h
 
 /* ---------- céu em pixel art (console e tela cheia) ---------- */
 .ceu { position: absolute; inset: 0; overflow: hidden; }
-.ceu canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center bottom; transition: opacity .5s steps(4); }
+/* tamanho e posição vêm de desenharCeu() em app.js, sempre em pixels inteiros da tela */
+.ceu canvas { position: absolute; image-rendering: pixelated; transition: opacity .5s steps(4); }
 .fx { position: absolute; inset: 0; opacity: 0; visibility: hidden; transition: opacity .5s; }
 .fx.ativo { visibility: visible; opacity: 1; }
 /* a textura anda por transformação (e não por background-position), que não repinta a tela */
@@ -243,7 +244,7 @@ button { background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-h
 
 /* ---------- telas menores ---------- */
 @media (max-width: 1000px) {
-  .globo { position: static; transform: none; }
+  .gps { position: static; transform: none; }
   .rodape-linha { grid-template-columns: 1fr; }
   .rodape-linha > :last-child { justify-self: start; }
 }
@@ -259,9 +260,8 @@ button { background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-h
   .frases { font-size: clamp(21px, 6.9vw, 46px); }
   .frases > span:first-child i { padding-left: 0; }
   .so-largo { display: none; }
-  .globo { width: 54px; margin-left: auto; }
+  .gps { width: 54px; margin-left: auto; }
   .barra { gap: 6px; }
-  #btnToggleSom[aria-pressed='true'] { background: var(--preto); color: var(--azul); border-color: var(--preto); }
   .cena-controles { width: 100%; }
   .pilula { min-height: 40px; }
   .cena-linha > div:first-child { flex-basis: 100%; }

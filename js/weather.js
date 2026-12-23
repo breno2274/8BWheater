@@ -13,7 +13,7 @@ export const WeatherInterpreter = {
    * Converte código WMO e contexto temporal/atmosférico em informações completas de clima
    * @param {number} codigoWmo Código WMO ou condição equivalente
    * @param {number|boolean} isDay 1 para dia, 0 para noite
-   * @param {object} contexto { porDoSol: 'HH:MM', nascerDoSol: 'HH:MM', precipitacaoMm: number, horaAtual: Date, forcarEntardecer: boolean, forcarDiaNoite: boolean }
+   * @param {object} contexto { porDoSol: 'HH:MM', precipitacaoMm: number, horaAtual: Date, forcarEntardecer: boolean }
    */
   interpretar(codigoWmo, isDay = 1, contexto = {}) {
     // 1. Tratamento de Horários e Detecção de Crepúsculo / Pôr do Sol
@@ -30,33 +30,31 @@ export const WeatherInterpreter = {
     };
 
     const minutosPorDoSol = horaParaMinutos(contexto.porDoSol);
-    const minutosNascerDoSol = horaParaMinutos(contexto.nascerDoSol);
 
     // Janela do Pôr do Sol: começa 25 minutos antes do ocaso e se estende por até 20 minutos após (crepúsculo vespertino)
+    // Com nevoeiro não se vê o pôr do sol
+    const ehNevoeiro = [45, 48].includes(codigoWmo);
     const ehJanelaPorDoSol = Boolean(
       contexto.forcarEntardecer ||
       codigoWmo === 800 ||
-      (minutosPorDoSol !== null &&
+      (minutosPorDoSol !== null && !ehNevoeiro &&
        minutosAgora >= (minutosPorDoSol - 25) &&
        minutosAgora <= (minutosPorDoSol + 20))
     );
 
-    // Determina se é dia ou noite com base no relógio local e nascer/pôr do sol
-    let dia = Boolean(isDay);
-    if (minutosNascerDoSol !== null && minutosPorDoSol !== null && !contexto.forcarDiaNoite) {
-      dia = (minutosAgora >= minutosNascerDoSol && minutosAgora <= (minutosPorDoSol + 20));
-    }
+    // A fonte já diz se é dia no lugar consultado
+    const dia = Boolean(isDay);
 
     // 2. Avaliação de Chuva (Leve vs Normal/Forte)
     // Valores de 0.0 a 0.2 mm representam traços imperceptíveis no solo (onde o céu fica apenas Nublado).
-    // Chuva ativa exige precipitação mensurável (> 0.2 mm) ou códigos fortes (63, 65, 80+)
+    // Chuva ativa exige precipitação mensurável (> 0.2 mm) ou códigos fortes (63, 65, 67, 80+)
     const precipitacaoMm = typeof contexto.precipitacaoMm === 'number' ? contexto.precipitacaoMm : 0;
-    const temChuvaAtiva = (precipitacaoMm > 0.2) || ([63, 65, 80, 81, 82].includes(codigoWmo) && precipitacaoMm > 0.1);
-    const ehChuvaLeve = temChuvaAtiva && (precipitacaoMm <= 2.0 || [51, 53, 55, 61].includes(codigoWmo));
-    const ehChuvaNormalOuForte = temChuvaAtiva && (precipitacaoMm > 2.0 || [63, 65, 80, 81, 82].includes(codigoWmo));
+    const temNeve = [71, 73, 75, 77, 85, 86].includes(codigoWmo);
+    const temChuvaAtiva = !temNeve && ((precipitacaoMm > 0.2) || ([63, 65, 67, 80, 81, 82].includes(codigoWmo) && precipitacaoMm > 0.1));
+    const ehChuvaLeve = temChuvaAtiva && (precipitacaoMm <= 2.0 || [51, 53, 55, 56, 57, 61, 66].includes(codigoWmo));
+    const ehChuvaNormalOuForte = temChuvaAtiva && (precipitacaoMm > 2.0 || [63, 65, 67, 80, 81, 82].includes(codigoWmo));
     const temChuva = ehChuvaLeve || ehChuvaNormalOuForte;
     const temTempestade = [95, 96, 99].includes(codigoWmo);
-    const temNeve = [71, 73, 75, 77, 85, 86].includes(codigoWmo);
 
     // 3. Caso especial prioritário: Pôr do Sol / Entardecer com Adaptação Dinâmica de Efeitos
     if (ehJanelaPorDoSol) {
@@ -100,7 +98,7 @@ export const WeatherInterpreter = {
         };
       }
 
-      if (codigoWmo === 3 || (!temChuvaAtiva && [51, 53, 55, 61].includes(codigoWmo))) {
+      if (codigoWmo === 3 || (!temChuvaAtiva && [51, 53, 55, 56, 57, 61, 66].includes(codigoWmo))) {
         return {
           nome: 'Entardecer Encoberto',
           descricao: 'Manto de nuvens densas coloridas pelo sol poente',
@@ -177,7 +175,10 @@ export const WeatherInterpreter = {
       case 51:
       case 53:
       case 55:
+      case 56:
+      case 57:
       case 61:
+      case 66:
         if (!temChuvaAtiva) {
           return {
             nome: 'Nublado',
@@ -198,6 +199,7 @@ export const WeatherInterpreter = {
       // Chuva Moderada a Forte
       case 63:
       case 65:
+      case 67:
       case 80:
       case 81:
       case 82:
@@ -282,50 +284,5 @@ export const WeatherInterpreter = {
     const data = new Date(partes[0], partes[1] - 1, partes[2]);
     const dias = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
     return dias[data.getDay()] || '';
-  },
-
-  /**
-   * Calcula probabilidade de chuva estimada em porcentagem (0% a 100%)
-   */
-  obterProbabilidadeChuva(codigoWmo, precipitacaoMm) {
-    if (precipitacaoMm && precipitacaoMm >= 10) return 95;
-    if (precipitacaoMm && precipitacaoMm >= 5) return 85;
-    if (precipitacaoMm && precipitacaoMm >= 2) return 70;
-    if (precipitacaoMm && precipitacaoMm > 0) return 60;
-
-    switch (codigoWmo) {
-      case 95:
-      case 96:
-      case 99:
-        return 90; // Tempestade
-      case 63:
-      case 65:
-      case 80:
-      case 81:
-      case 82:
-        return 80; // Chuvoso / Pancadas
-      case 51:
-      case 53:
-      case 55:
-      case 61:
-        return 50; // Chuva Fraca / Chuvisco
-      case 3:
-      case 45:
-      case 48:
-        return 25; // Nublado / Nevoeiro
-      case 1:
-      case 2:
-        return 10; // Parcialmente Nublado
-      case 71:
-      case 73:
-      case 75:
-      case 77:
-      case 85:
-      case 86:
-        return 65; // Neve
-      case 0:
-      default:
-        return 0; // Céu Limpo / Ensolarado
-    }
   }
 };

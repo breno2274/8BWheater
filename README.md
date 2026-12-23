@@ -1,6 +1,6 @@
 # 8B Wheater — Previsão do Tempo em Pixel Art
 
-Aplicação web de previsão do tempo em JavaScript puro (ES6+), CSS3 e HTML5. A página mistura tinta preta líquida sobre azul com um console portátil transparente, que mostra na tela o tempo da cidade em pixel art. Os dados vêm em tempo real de APIs públicas, os cenários são vetores (SVG) e os sons são criados no próprio navegador, sem bibliotecas externas nem frameworks.
+Aplicação web de previsão do tempo em JavaScript puro (ES6+), CSS3 e HTML5. A página mistura tinta preta líquida sobre azul com um console portátil transparente, que mostra na tela o tempo da cidade em pixel art. Os dados vêm em tempo real de APIs públicas e os cenários são vetores (SVG), sem bibliotecas externas nem frameworks.
 
 ![Console portátil transparente com o tempo em pixel art, sobre fundo azul](img/compartilhar-8b.png)
 
@@ -33,29 +33,27 @@ Os cenários são ilustrações vetoriais em pixel art desenhadas na proporção
 O sistema foi estruturado de forma modular e independente, priorizando desempenho e compatibilidade nativa da plataforma web:
 
 ### 1. Detecção Geográfica e Geolocalização
-- **Detecção automática de região**: Na primeira visita, o aplicativo identifica a cidade e estado do usuário por geolocalização de IP (GeoJS). Isso permite que qualquer visitante, de qualquer estado ou país, veja o clima da sua própria região imediatamente, sem configurações manuais.
-- **GPS nativo**: O globo no topo e o botão "Usar minha localização" consultam a API de geolocalização do navegador (`navigator.geolocation`) e fazem a geocodificação reversa via OpenStreetMap (Nominatim) para obter o nome exato do município.
+- **Detecção automática de região**: Na primeira visita, o aplicativo mostra o tempo da cidade aproximada pela conexão (GeoJS) e avisa que o local é aproximado. Em seguida o navegador pergunta se pode usar a localização exata. A detecção se repete a cada visita até a pessoa escolher uma cidade ou usar o GPS.
+- **GPS nativo**: O alfinete no topo e o botão "Usar minha localização" consultam a API de geolocalização do navegador (`navigator.geolocation`) e buscam o nome do município no OpenStreetMap (Nominatim). Se o nome não vier, o tempo continua sendo o das coordenadas. Nas visitas seguintes a posição é conferida de novo e a cidade muda junto com a pessoa.
 - **Persistência**: A cidade escolhida ou detectada é salva no `localStorage`, evitando que o usuário precise informar sua localização novamente em acessos futuros.
 
 ### 2. Tratamento e Normalização Meteorológica
-- O consumo de dados é feito pela API pública Open-Meteo, que fornece leituras em tempo real e previsão horária/diária a partir de coordenadas geográficas.
+- Os dados vêm da API pública Open-Meteo: tempo de agora, atualizado a cada 15 minutos por modelos de previsão, e previsão horária e diária a partir de coordenadas geográficas.
+- **Temperatura e umidade conferidas**: Na América do Sul, a leitura é a média entre o modelo principal e o ICON, do serviço meteorológico alemão. Quando os dois discordam muito, vale o principal.
+- **Nada é inventado**: Uma medição que a fonte não mandou aparece como `--`.
+- **Céu visto do chão**: O código da fonte chama de nublado até um céu só com nuvem alta e fina. O aplicativo usa as nuvens baixas, médias e altas em separado, com peso de 20% para as altas.
 - **Mapeamento de códigos WMO**: Converte os códigos numéricos da Organização Meteorológica Mundial em condições legíveis em português, selecionando o cenário e o ícone correspondentes.
 - **Cálculo de ciclo solar**: O sistema compara o relógio da cidade consultada com os horários astronômicos calculados de nascer e pôr do sol. Durante a janela do crepúsculo (25 minutos antes até 20 minutos após o pôr do sol), o cenário muda automaticamente para o entardecer.
-- **Precipitação e chuva**: O indicador principal avalia tanto o volume de precipitação medido quanto a probabilidade percentual de chuva para o dia, garantindo dados consistentes com a previsão estendida.
-- **Sem conexão**: A última leitura real continua na tela com o horário em que foi feita. Se ainda não houver leitura, os números aparecem identificados como exemplo.
+- **Precipitação e chuva**: A chuva de agora (em mm por hora) define a condição e o cenário. O volume mostrado é o total do dia, e a chance de chuva de hoje considera só as horas que ainda faltam.
+- **Sem conexão**: A última leitura real do lugar, de até 3 horas atrás, aparece com o horário em que foi feita. Sem ela, a página avisa e não mostra números.
 
-### 3. Síntese Sonora Chiptune (Web Audio API)
-- Em vez de carregar arquivos pesados de áudio (MP3/WAV), todos os efeitos sonoros da interface (bips mecânicos, cliques e inicialização) são sintetizados programaticamente em tempo de execução.
-- Utiliza a `AudioContext` nativa com osciladores de onda quadrada (`square`) e dente de serra (`sawtooth`), modulados por envelopes de ganho e filtros passa-baixa.
-- O botão "Som" liga e desliga os efeitos, e a escolha fica guardada no navegador.
-
-### 4. Ciclo de Atualização em Tempo Real
-- O aplicativo mantém um temporizador em segundo plano que consulta os dados da estação meteorológica a cada 60 segundos.
+### 3. Ciclo de Atualização em Tempo Real
+- A leitura é renovada a cada 5 minutos, e também quando a aba volta a aparecer ou a internet volta. O horário da última leitura fica ao lado da sensação térmica.
 - A consulta para enquanto a aba está escondida ou o simulador está ligado.
 - Caso ocorra alteração na temperatura ou nas condições atmosféricas, o cenário, as horas e os cartões são atualizados automaticamente na tela, acompanhados de uma notificação visual (toast).
 
-### 5. Tinta Líquida (WebGL)
-- `js/tinta.js` desenha a tinta com sombreadores próprios: bolhas que se juntam (*metaballs*) formam as gotas, e um segundo sombreador faz a abertura, em que uma nuvem de pontos vira chuva e inunda a tela.
+### 4. Tinta Líquida (WebGL)
+- `js/tinta.js` desenha a tinta com sombreadores próprios: bolhas que se juntam (*metaballs*) formam as gotas, e um segundo sombreador faz a abertura, em que um ponto se abre na nuvem da logo, vira chuva e inunda a tela.
 - A tinta responde ao tempo e ao uso: a gota do topo balança mais quando venta mais, um traço passa pela temperatura a cada cidade nova e o rastro segue o ponteiro.
 - Só a área em volta das gotas é recalculada, cada camada tem um limite de pixels e os cenários são desenhados uma única vez em canvas, para manter 60 quadros por segundo também em placas de vídeo integradas.
 - Sem WebGL a página continua completa, apenas sem a tinta. Com "reduzir movimento" ligado no sistema, a abertura e as animações não rodam.
@@ -72,11 +70,10 @@ O projeto foi construído sem dependências de pacotes npm em produção e sem f
   - Efeitos climáticos em camadas animadas via CSS puro com `@keyframes` (chuva fraca, média e forte, neve e relâmpagos).
   - Layout fluido de 320 px a telas grandes, com ajustes para retrato, celular deitado e janelas baixas.
 - **JavaScript (ES6+)**:
-  - Código estruturado em módulos (`api.js`, `weather.js`, `resumo.js`, `audio.js`, `storage.js`, `tinta.js`, `app.js`).
+  - Código estruturado em módulos (`api.js`, `weather.js`, `resumo.js`, `storage.js`, `tinta.js`, `app.js`).
   - Versão empacotada (`bundle.js`, gerada por `scripts/gerar-bundle.mjs`) para suportar tanto servidores web HTTP quanto a execução local via protocolo de arquivo (`file:///`).
   - Chamadas assíncronas com `fetch` e `async/await`.
 - **WebGL**: Tinta líquida e abertura, sem bibliotecas.
-- **Web Audio API**: Geração de áudio 8-bit sintetizado diretamente pelo processador do navegador.
 - **SVG (Scalable Vector Graphics)**: Cenários e ícones construídos em vetores com renderização pixelada (`image-rendering: pixelated`), garantindo nitidez em resoluções Full HD, 4K e telas Retina.
 
 ---
@@ -108,7 +105,7 @@ Todas as informações são consumidas de serviços públicos abertos, sem chave
 | **Open-Meteo Geocoding** | `geocoding-api.open-meteo.com/v1/search` | Pesquisa de cidades e municípios mundiais com latitude e longitude. |
 | **GeoJS** | `get.geojs.io/v1/ip/geo.json` | Identificação inicial da localidade do usuário com base no IP de acesso. |
 | **OpenStreetMap Nominatim** | `nominatim.openstreetmap.org/reverse` | Geocodificação reversa para transformar coordenadas de GPS em nome de cidade e estado. |
-| **BrasilAPI / CPTEC** | `brasilapi.com.br/api/cptec/v1` | Camada de contingência para consultas meteorológicas de municípios brasileiros. |
+| **BrasilAPI / CPTEC** | `brasilapi.com.br/api/cptec/v1/cidade` | Segunda tentativa na busca de municípios brasileiros pelo nome. |
 
 ---
 
@@ -127,7 +124,6 @@ Todas as informações são consumidas de serviços públicos abertos, sem chave
 │   ├── weather.js        # Mapeamento de códigos de tempo, chuvas e ciclo solar
 │   ├── resumo.js         # Textos do clima (funções puras, com testes)
 │   ├── tinta.js          # Tinta líquida em WebGL e animações ligadas à rolagem
-│   ├── audio.js          # Síntese sonora procedural via Web Audio API
 │   ├── storage.js        # Persistência de preferências no localStorage
 │   ├── app.js            # Inicialização, eventos da interface e auto-atualização
 │   └── bundle.js         # Código unificado, gerado: não edite à mão

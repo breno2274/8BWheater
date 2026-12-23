@@ -5,14 +5,14 @@
  *   - Localização definida do usuário (obrigatória na 1ª visita)
  *   - Cidades favoritas
  *   - Histórico de buscas recentes
- *   - Preferências do usuário (Sons 8-bit)
+ *   - Última leitura real do tempo, para quando faltar conexão
  */
 
 const STORAGE_KEYS = {
   CIDADE_USUARIO: '8b_wheater_user_city',
   FAVORITOS: '8b_wheater_favorites',
   HISTORICO: '8b_wheater_history',
-  CONFIGURACOES: '8b_wheater_settings'
+  LEITURA: '8b_wheater_last_reading'
 };
 
 export const Storage = {
@@ -24,7 +24,7 @@ export const Storage = {
       const salva = localStorage.getItem(STORAGE_KEYS.CIDADE_USUARIO);
       if (!salva) return false;
       const parsed = JSON.parse(salva);
-      return Boolean(parsed && (parsed.nome || parsed.lat !== undefined || parsed.id || parsed.ibge));
+      return Boolean(parsed && (parsed.nome || parsed.lat !== undefined));
     } catch {
       return false;
     }
@@ -150,31 +150,23 @@ export const Storage = {
   },
 
   /**
-   * Configurações
+   * Última leitura real do tempo. Só volta se for do mesmo lugar e tiver menos de 3 horas.
    */
-  obterConfiguracoes() {
-    const padrao = {
-      somAtivo: true
-    };
-
+  salvarLeitura(cidade, dados) {
     try {
-      const conf = localStorage.getItem(STORAGE_KEYS.CONFIGURACOES);
-      if (conf) return { ...padrao, ...JSON.parse(conf) };
+      localStorage.setItem(STORAGE_KEYS.LEITURA, JSON.stringify({ lat: cidade.lat, lon: cidade.lon, dados }));
     } catch (e) {
-      console.warn('Erro ao ler configurações:', e);
+      console.warn('Erro ao salvar a última leitura:', e);
     }
-    return padrao;
   },
 
-  salvarConfiguracoes(novasConfigs) {
+  obterLeitura(cidade) {
     try {
-      const atuais = this.obterConfiguracoes();
-      const mescladas = { ...atuais, ...novasConfigs };
-      localStorage.setItem(STORAGE_KEYS.CONFIGURACOES, JSON.stringify(mescladas));
-      return mescladas;
+      const salva = JSON.parse(localStorage.getItem(STORAGE_KEYS.LEITURA));
+      if (salva && salva.lat === cidade.lat && salva.lon === cidade.lon && Date.now() - salva.dados.lidoEm < 3 * 3600000) return salva.dados;
     } catch (e) {
-      console.warn('Erro ao salvar configurações:', e);
-      return novasConfigs;
+      console.warn('Erro ao ler a última leitura:', e);
     }
+    return null;
   }
 };
